@@ -104,14 +104,8 @@ fun SchedulesScreen(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    text = "No Blackout Windows Yet",
+                    text = "No schedules",
                     style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = "Create recurring bedtime or focus schedules to lock internet access or suspend distracting apps.",
-                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
@@ -235,10 +229,10 @@ private fun ScheduleCard(
                 schedule.daysOfWeek.sorted().mapNotNull { DAY_SHORT_NAMES[it] }.joinToString(", ")
             }
 
-            val scopeLabel = if (schedule.scope == PolicyScope.ALL_DEVICES) "All Devices" else "This Device"
+            val scopeLabel = if (schedule.scope == PolicyScope.ALL_DEVICES) "All Devices" else "Local"
             val scopeSummary = buildList {
-                if (schedule.blockAllInternet) add("Whole Internet")
-                if (schedule.blockedPackages.isNotEmpty()) add("${schedule.blockedPackages.size} suspended apps")
+                if (schedule.blockAllInternet) add("Internet")
+                if (schedule.blockedPackages.isNotEmpty()) add("${schedule.blockedPackages.size} apps")
             }.joinToString(" + ")
 
             Text(
@@ -259,9 +253,7 @@ private fun ScheduleCard(
                 TextButton(onClick = onDelete) {
                     Icon(Icons.Rounded.Delete, contentDescription = null)
                     Spacer(Modifier.width(4.dp))
-                    Text(
-                        if (schedule.enabled && delayMinutes > 0) "Queue Delete" else "Delete"
-                    )
+                    Text("Delete")
                 }
             }
         }
@@ -307,7 +299,7 @@ private fun ScheduleEditorDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (original == null) "New Blackout Schedule" else "Edit Blackout Schedule") },
+        title = { Text(if (original == null) "New Schedule" else "Edit Schedule") },
         text = {
             Column(
                 modifier = Modifier
@@ -318,7 +310,7 @@ private fun ScheduleEditorDialog(
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
-                    label = { Text("Schedule name") },
+                    label = { Text("Name") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -359,14 +351,7 @@ private fun ScheduleEditorDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Block all internet", fontWeight = FontWeight.SemiBold)
-                        Text(
-                            "Blackhole VPN + Private DNS lock",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    Text("Block internet", fontWeight = FontWeight.SemiBold)
                     Switch(
                         checked = blockAllInternet,
                         onCheckedChange = { blockAllInternet = it }
@@ -377,10 +362,9 @@ private fun ScheduleEditorDialog(
                     onClick = { showAppPicker = true },
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("Suspended Apps (${blockedPackages.size} selected)")
+                    Text("Suspended apps (${blockedPackages.size})")
                 }
 
-                Text("Sync Scope", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -397,18 +381,14 @@ private fun ScheduleEditorDialog(
                     )
                 }
 
-                AssistChip(
-                    onClick = {},
-                    label = {
-                        Text(
-                            if (willQueue) {
-                                "Loosening detected — will queue behind ${DelayClassifier.formatMinutes(delayMinutes)} delay"
-                            } else {
-                                "Tightening / new — applies immediately"
-                            }
-                        )
-                    }
-                )
+                if (willQueue) {
+                    AssistChip(
+                        onClick = {},
+                        label = {
+                            Text("Queued (${DelayClassifier.formatMinutes(delayMinutes)} delay)")
+                        }
+                    )
+                }
             }
         },
         confirmButton = {
@@ -416,7 +396,7 @@ private fun ScheduleEditorDialog(
                 onClick = { onSave(draft) },
                 enabled = isValid
             ) {
-                Text(if (willQueue) "Queue Change" else "Save")
+                Text(if (willQueue) "Queue" else "Save")
             }
         },
         dismissButton = {

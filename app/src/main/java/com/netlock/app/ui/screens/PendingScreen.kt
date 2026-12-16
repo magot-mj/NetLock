@@ -5,17 +5,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.HourglassTop
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -24,6 +21,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -78,22 +76,23 @@ fun PendingScreen(
                 modifier = Modifier.padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text(
-                    text = "Loosening Delay Policy",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = "Current Delay: ${DelayClassifier.formatMinutes(currentDelay)}",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(
-                    text = "Tightening rules (adding schedules, locking DNS, increasing delay) applies immediately. Loosening rules waits out this delay.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Delay",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = DelayClassifier.formatMinutes(currentDelay),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
 
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -137,7 +136,7 @@ fun PendingScreen(
                     onValueChange = { input ->
                         customDelayText = input.filter { it.isDigit() }.take(5)
                     },
-                    label = { Text("Custom delay in minutes (min ${MIN_SELECTABLE_DELAY_MINUTES}m)") },
+                    label = { Text("Custom (min)") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.fillMaxWidth()
@@ -150,9 +149,9 @@ fun PendingScreen(
                 ) {
                     Text(
                         if (isIncreasing) {
-                            "Apply Delay (${DelayClassifier.formatMinutes(targetDelay)}) Immediately"
+                            "Set ${DelayClassifier.formatMinutes(targetDelay)}"
                         } else {
-                            "Queue Delay Reduction (${DelayClassifier.formatMinutes(targetDelay)})"
+                            "Queue ${DelayClassifier.formatMinutes(targetDelay)}"
                         }
                     )
                 }
@@ -179,14 +178,14 @@ fun PendingScreen(
                             tint = MaterialTheme.colorScheme.error
                         )
                         Text(
-                            text = "Device Owner Release Unlocked",
+                            text = "Release Ready",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onErrorContainer
                         )
                     }
                     Text(
-                        text = "Your delay has matured. Confirming will clear all restrictions, remove Always-On VPN, unsuspend apps, and relinquish Device Owner so NetLock can be uninstalled.",
+                        text = "Clears all locks so NetLock can be uninstalled.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onErrorContainer
                     )
@@ -207,7 +206,7 @@ fun PendingScreen(
                             ),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text("Confirm Release")
+                            Text("Release")
                         }
                     }
                 }
@@ -216,29 +215,19 @@ fun PendingScreen(
 
         // Pending Changes Queue
         Text(
-            text = "Queued Loosening Requests (${uiState.pendingWithRemaining.size})",
+            text = "Pending (${uiState.pendingWithRemaining.size})",
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold
         )
 
         if (uiState.pendingWithRemaining.isEmpty()) {
             Card(modifier = Modifier.fillMaxWidth()) {
-                Row(
-                    modifier = Modifier.padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Icon(
-                        Icons.Rounded.HourglassTop,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = "No pending loosening requests.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+                Text(
+                    text = "Nothing pending",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(16.dp)
+                )
             }
         } else {
             uiState.pendingWithRemaining.forEach { item ->
@@ -246,7 +235,7 @@ fun PendingScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(16.dp),
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
@@ -258,16 +247,14 @@ fun PendingScreen(
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
-                                text = "Applies in ${NetLockViewModel.formatCountdown(item.remainingMs)}",
+                                text = NetLockViewModel.formatCountdown(item.remainingMs),
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontFamily = FontFamily.Monospace,
                                 color = MaterialTheme.colorScheme.primary
                             )
                         }
-                        OutlinedButton(onClick = { onCancelPending(item.change.id) }) {
-                            Icon(Icons.Rounded.Close, contentDescription = null)
-                            Spacer(Modifier.width(4.dp))
-                            Text("Cancel")
+                        IconButton(onClick = { onCancelPending(item.change.id) }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Cancel")
                         }
                     }
                 }

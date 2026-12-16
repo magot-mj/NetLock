@@ -129,17 +129,17 @@ fun ControlScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = when {
-                                !isDeviceOwner -> "Device Owner Not Provisioned"
-                                blockAll -> "Internet Locked (Blackhole VPN)"
+                                !isDeviceOwner -> "Setup Required"
+                                blockAll -> "Internet Locked"
                                 !eval?.desiredSuspendedPackages.isNullOrEmpty() ->
-                                    "Focused Apps Suspended (${eval?.desiredSuspendedPackages?.size ?: 0})"
-                                else -> "Internet Allowed"
+                                    "Apps Suspended (${eval?.desiredSuspendedPackages?.size ?: 0})"
+                                else -> "Unlocked"
                             },
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Loosening Delay: ${DelayClassifier.formatMinutes(uiState.policy.delayMinutes)}" +
+                            text = "Delay: ${DelayClassifier.formatMinutes(uiState.policy.delayMinutes)}" +
                                 if (uiState.policy.pendingChanges.isNotEmpty()) {
                                     " • ${uiState.policy.pendingChanges.size} pending"
                                 } else {
@@ -153,7 +153,7 @@ fun ControlScreen(
 
                 if (activeSchedules.isNotEmpty()) {
                     Text(
-                        text = "Active Blackouts: " + activeSchedules.joinToString { it.name },
+                        text = "Active: " + activeSchedules.joinToString { it.name },
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Medium
                     )
@@ -177,7 +177,7 @@ fun ControlScreen(
                         tint = if (ksActive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
                     )
                     Text(
-                        text = "Whole-Internet Kill Switch",
+                        text = "Kill Switch",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold
                     )
@@ -208,18 +208,12 @@ fun ControlScreen(
 
                     Text(
                         text = if (ks?.allowEssentialApps == true && uiState.policy.allowedInternetPackages.isNotEmpty()) {
-                            "No early unlock. Essential apps (${uiState.policy.allowedInternetPackages.size}) allowed."
+                            "Essential apps allowed"
                         } else {
-                            "No early unlock. All internet locked until 00:00:00."
+                            "No early unlock"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    Text(
-                        text = "Extend Lockout:",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold
                     )
 
                     FlowRow(
@@ -233,12 +227,6 @@ fun ControlScreen(
                         }
                     }
                 } else {
-                    Text(
-                        text = "Locks IPv4/IPv6 + Private DNS until timer ends. No early unlock.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
                     val presets = listOf(15, 30, 60, 120, 240, 480)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -261,7 +249,7 @@ fun ControlScreen(
                         onValueChange = { input ->
                             customMinutesText = input.filter { it.isDigit() }.take(4)
                         },
-                        label = { Text("Custom minutes (optional)") },
+                        label = { Text("Custom (min)") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.fillMaxWidth()
@@ -298,7 +286,7 @@ fun ControlScreen(
                         Icon(Icons.Rounded.Lock, contentDescription = null)
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = "Engage Kill Switch (${DelayClassifier.formatMinutes(effectiveDurationMinutes)})",
+                            text = "Lock for ${DelayClassifier.formatMinutes(effectiveDurationMinutes)}",
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -315,7 +303,7 @@ fun ControlScreen(
                 ) {
                     Icon(Icons.Rounded.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error)
                     Text(
-                        text = "Finish One UI battery & exact alarm setup in Settings.",
+                        text = "Complete battery & alarm setup in Settings",
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
@@ -327,13 +315,8 @@ fun ControlScreen(
         AlertDialog(
             onDismissRequest = { showConfirmKillSwitch = false },
             icon = { Icon(Icons.Rounded.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
-            title = { Text("Engage Kill Switch?") },
-            text = {
-                Text(
-                    "Internet will be locked for ${DelayClassifier.formatMinutes(effectiveDurationMinutes)}.\n\n" +
-                        "There is NO early unlock, even if you reboot or change the system clock."
-                )
-            },
+            title = { Text("Lock for ${DelayClassifier.formatMinutes(effectiveDurationMinutes)}?") },
+            text = { Text("No early unlock.") },
             confirmButton = {
                 Button(
                     onClick = {
@@ -342,7 +325,7 @@ fun ControlScreen(
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
                 ) {
-                    Text("Lock Internet")
+                    Text("Lock")
                 }
             },
             dismissButton = {
@@ -368,15 +351,13 @@ private fun DeviceOwnerSetupCard(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
-                text = "Samsung One UI Device Owner Setup",
+                text = "Device Owner Required",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onPrimaryContainer
             )
             Text(
-                text = "NetLock requires Device Owner privilege to enforce Always-On Blackhole VPN, Private DNS locking, app suspension, and uninstall protection.\n\n" +
-                    "1. Temporarily remove Google & Samsung accounts (and any Dual Messenger / Secure Folder users).\n" +
-                    "2. Run via USB Debugging:",
+                text = "Remove accounts, then run via ADB:",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onPrimaryContainer
             )
@@ -403,7 +384,7 @@ private fun DeviceOwnerSetupCard(
             OutlinedButton(onClick = onRecheck) {
                 Icon(Icons.Rounded.Refresh, contentDescription = null)
                 Spacer(Modifier.width(6.dp))
-                Text("Re-check Device Owner Status")
+                Text("Recheck")
             }
         }
     }

@@ -22,7 +22,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.BatteryChargingFull
-import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Notifications
@@ -34,8 +33,6 @@ import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -152,7 +149,7 @@ fun SettingsScreen(
                 }
 
                 Text(
-                    text = "${savedSync.lastSyncStatus} • ${savedSync.deviceName.ifBlank { Build.MODEL.orEmpty() }}",
+                    text = savedSync.lastSyncStatus,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary
                 )
@@ -166,7 +163,7 @@ fun SettingsScreen(
                             onClick = onSyncNow,
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text("Sync Now")
+                            Text("Sync")
                         }
                         OutlinedButton(
                             onClick = { editingSync = true },
@@ -181,7 +178,7 @@ fun SettingsScreen(
                     OutlinedTextField(
                         value = syncUrl,
                         onValueChange = { syncUrl = it },
-                        label = { Text("Server URL (e.g. http://100.106.217.111:8765)") },
+                        label = { Text("Server URL") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -189,7 +186,7 @@ fun SettingsScreen(
                     OutlinedTextField(
                         value = syncToken,
                         onValueChange = { syncToken = it },
-                        label = { Text("Bearer Token") },
+                        label = { Text("Token") },
                         singleLine = true,
                         visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
                         trailingIcon = {
@@ -206,7 +203,7 @@ fun SettingsScreen(
                     OutlinedTextField(
                         value = syncDeviceName,
                         onValueChange = { syncDeviceName = it },
-                        label = { Text("Device Name (e.g. Galaxy S23)") },
+                        label = { Text("Device name") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -244,22 +241,28 @@ fun SettingsScreen(
             }
         }
 
-        // Essential Internet Apps Card
+        // Essential Apps Card
         ElevatedCard(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text(
-                    text = "Essential Internet Apps",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = "${uiState.policy.allowedInternetPackages.size} app(s) allowed during internet blackouts. Removing applies immediately; adding waits for delay.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Essential Apps",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "${uiState.policy.allowedInternetPackages.size} allowed",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 ScopeSelectorRow(
                     currentScope = uiState.policy.allowedInternetAppsScope,
                     onSelectScope = { onChangeSettingScope(ScopedSetting.ALLOWED_INTERNET_APPS, it) }
@@ -268,7 +271,7 @@ fun SettingsScreen(
                     onClick = { showEssentialAppsPicker = true },
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("Select Essential Apps (${uiState.policy.allowedInternetPackages.size})")
+                    Text("Choose Apps")
                 }
             }
         }
@@ -285,16 +288,11 @@ fun SettingsScreen(
                 ) {
                     Icon(Icons.Rounded.Shield, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                     Text(
-                        text = "Device Owner Anti-Bypass Hardening",
+                        text = "Hardening",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
                 }
-                Text(
-                    text = "Enabling a restriction applies immediately. Disabling a restriction waits for your delay (${DelayClassifier.formatMinutes(uiState.policy.delayMinutes)}).",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
 
                 ScopeSelectorRow(
                     currentScope = uiState.policy.hardeningScope,
@@ -302,32 +300,28 @@ fun SettingsScreen(
                 )
 
                 HardeningToggle(
-                    title = "Lock VPN Settings",
-                    subtitle = "DISALLOW_CONFIG_VPN — always locked during blackouts; keep off if using Tailscale between blackouts",
+                    title = "Lock VPN settings",
+                    subtitle = "Keep off for Tailscale",
                     checked = hardening.lockVpn,
                     onCheckedChange = { onUpdateHardening(hardening.copy(lockVpn = it)) }
                 )
                 HardeningToggle(
-                    title = "Lock Private DNS Settings",
-                    subtitle = "DISALLOW_CONFIG_PRIVATE_DNS",
+                    title = "Lock Private DNS",
                     checked = hardening.lockPrivateDns,
                     onCheckedChange = { onUpdateHardening(hardening.copy(lockPrivateDns = it)) }
                 )
                 HardeningToggle(
                     title = "Lock Date & Time",
-                    subtitle = "Forces network auto-time (DISALLOW_CONFIG_DATE_TIME)",
                     checked = hardening.lockDateTime,
                     onCheckedChange = { onUpdateHardening(hardening.copy(lockDateTime = it)) }
                 )
                 HardeningToggle(
-                    title = "Block Safe Mode Boot",
-                    subtitle = "DISALLOW_SAFE_BOOT",
+                    title = "Block Safe Mode",
                     checked = hardening.blockSafeBoot,
                     onCheckedChange = { onUpdateHardening(hardening.copy(blockSafeBoot = it)) }
                 )
                 HardeningToggle(
-                    title = "Block Adding Users / Profiles",
-                    subtitle = "Prevents Secure Folder / Guest bypass (DISALLOW_ADD_USER)",
+                    title = "Block New Users",
                     checked = hardening.blockAddUser,
                     onCheckedChange = { onUpdateHardening(hardening.copy(blockAddUser = it)) }
                 )
@@ -335,14 +329,12 @@ fun SettingsScreen(
                 HorizontalDivider()
 
                 HardeningToggle(
-                    title = "Block USB Debugging (Opt-in)",
-                    subtitle = "DISALLOW_DEBUGGING_FEATURES — keep off while testing via ADB",
+                    title = "Block USB Debugging",
                     checked = hardening.blockDebugging,
                     onCheckedChange = { onUpdateHardening(hardening.copy(blockDebugging = it)) }
                 )
                 HardeningToggle(
-                    title = "Block Settings Factory Reset (Opt-in)",
-                    subtitle = "DISALLOW_FACTORY_RESET",
+                    title = "Block Factory Reset",
                     checked = hardening.blockFactoryReset,
                     onCheckedChange = { onUpdateHardening(hardening.copy(blockFactoryReset = it)) }
                 )
@@ -361,16 +353,11 @@ fun SettingsScreen(
                 ) {
                     Icon(Icons.Rounded.Dns, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                     Text(
-                        text = "Private DNS (When Internet Allowed)",
+                        text = "Private DNS",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
                 }
-                Text(
-                    text = "During an active Kill Switch or Blackout, Private DNS is automatically forced Off. Outside blackouts, choose your baseline DNS policy:",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
 
                 ScopeSelectorRow(
                     currentScope = uiState.policy.privateDnsScope,
@@ -384,7 +371,7 @@ fun SettingsScreen(
                     FilterChip(
                         selected = dnsMode == PrivateDnsMode.SYSTEM_DEFAULT,
                         onClick = { dnsMode = PrivateDnsMode.SYSTEM_DEFAULT },
-                        label = { Text("System Default") }
+                        label = { Text("Default") }
                     )
                     FilterChip(
                         selected = dnsMode == PrivateDnsMode.OFF,
@@ -394,7 +381,7 @@ fun SettingsScreen(
                     FilterChip(
                         selected = dnsMode == PrivateDnsMode.LOCKED_HOST,
                         onClick = { dnsMode = PrivateDnsMode.LOCKED_HOST },
-                        label = { Text("Locked Hostname") }
+                        label = { Text("Custom") }
                     )
                 }
 
@@ -402,7 +389,7 @@ fun SettingsScreen(
                     OutlinedTextField(
                         value = dnsHost,
                         onValueChange = { dnsHost = it },
-                        label = { Text("DNS-over-TLS hostname (e.g. family.cloudflare-dns.com)") },
+                        label = { Text("Hostname") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -416,51 +403,35 @@ fun SettingsScreen(
                         (dnsMode == PrivateDnsMode.LOCKED_HOST && dnsHost.trim() != savedDns.hostname),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("Save Private DNS Policy")
+                    Text("Save")
                 }
             }
         }
 
-        // Samsung One UI Health & Battery Card (collapsed when all ready)
+        // Permissions Needed (hidden once all granted)
         val allOneUiReady = uiState.diagnostics.isIgnoringBatteryOptimizations &&
             uiState.diagnostics.canScheduleExactAlarms &&
             uiState.diagnostics.hasNotificationPermission
 
-        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    text = "Samsung One UI Reliability",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
+        if (!allOneUiReady) {
+            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Permissions Needed",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
 
-                if (allOneUiReady) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            Icons.Rounded.CheckCircle,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                        Text(
-                            text = "One UI checks ready (Battery, Exact Alarms, Notifications)",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                } else {
                     if (!uiState.diagnostics.isIgnoringBatteryOptimizations) {
                         DiagnosticActionRow(
                             icon = Icons.Rounded.BatteryChargingFull,
-                            title = "Unrestricted Battery Usage",
+                            title = "Unrestricted Battery",
                             status = "Restricted",
                             ok = false,
-                            buttonLabel = "Configure",
+                            buttonLabel = "Fix",
                             onClick = {
                                 val intent = Intent(
                                     Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
@@ -476,7 +447,7 @@ fun SettingsScreen(
                     if (!uiState.diagnostics.canScheduleExactAlarms) {
                         DiagnosticActionRow(
                             icon = Icons.Rounded.Alarm,
-                            title = "Exact Schedule Alarms",
+                            title = "Exact Alarms",
                             status = "Needed",
                             ok = false,
                             buttonLabel = "Allow",
@@ -495,10 +466,10 @@ fun SettingsScreen(
                     if (!uiState.diagnostics.hasNotificationPermission) {
                         DiagnosticActionRow(
                             icon = Icons.Rounded.Notifications,
-                            title = "VPN Status Notification",
+                            title = "Notifications",
                             status = "Needed",
                             ok = false,
-                            buttonLabel = "Grant",
+                            buttonLabel = "Allow",
                             onClick = {
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                     notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -506,48 +477,22 @@ fun SettingsScreen(
                             }
                         )
                     }
-
-                    Text(
-                        text = "Tip: Also add NetLock to Settings → Device Care → Battery → Background usage limits → Never auto sleeping apps.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                 }
             }
         }
 
-        // Danger Zone: Release Device Owner
+        // Release Device Owner
         if (uiState.diagnostics.isDeviceOwner) {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
+            OutlinedButton(
+                onClick = { showReleaseDialog = true },
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = "Danger Zone",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onErrorContainer
-                    )
-                    Text(
-                        text = "To uninstall NetLock, you must first release Device Owner privilege. This requires waiting out your current delay (${DelayClassifier.formatMinutes(uiState.policy.delayMinutes)}) and cannot be started while a Kill Switch or Blackout is active.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onErrorContainer
-                    )
-                    OutlinedButton(
-                        onClick = { showReleaseDialog = true },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Request Device Owner Release")
-                    }
-                }
+                Text("Release Device Owner")
             }
         }
         Text(
-            text = "NetLock v${BuildConfig.VERSION_NAME} • ${if (BuildConfig.DEBUG) "DEBUG (testOnly)" else "RELEASE"}",
+            text = if (BuildConfig.DEBUG) "v${BuildConfig.VERSION_NAME} • debug" else "v${BuildConfig.VERSION_NAME}",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center,
@@ -559,7 +504,7 @@ fun SettingsScreen(
         AppPickerDialog(
             apps = uiState.installedApps,
             selected = uiState.policy.allowedInternetPackages,
-            title = "Essential Internet Apps",
+            title = "Essential Apps",
             onDismiss = { showEssentialAppsPicker = false },
             onConfirm = {
                 showEssentialAppsPicker = false
@@ -572,13 +517,13 @@ fun SettingsScreen(
         AlertDialog(
             onDismissRequest = { showReleaseDialog = false },
             icon = { Icon(Icons.Rounded.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
-            title = { Text("Request Device Owner Release?") },
+            title = { Text("Release Device Owner?") },
             text = {
                 Text(
                     if (uiState.policy.delayMinutes > 0) {
-                        "This will queue a Device Owner release request in the Pending tab for ${DelayClassifier.formatMinutes(uiState.policy.delayMinutes)}. Once the timer finishes, you can tap Confirm Release."
+                        "Queues release (${DelayClassifier.formatMinutes(uiState.policy.delayMinutes)})."
                     } else {
-                        "Delay is currently 0m. This will unlock the Confirm Release button in the Pending tab immediately."
+                        "Unlocks release immediately."
                     }
                 )
             },
@@ -590,7 +535,7 @@ fun SettingsScreen(
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
                 ) {
-                    Text("Request Release")
+                    Text("Request")
                 }
             },
             dismissButton = {
@@ -605,7 +550,7 @@ fun SettingsScreen(
 @Composable
 private fun HardeningToggle(
     title: String,
-    subtitle: String,
+    subtitle: String? = null,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit
 ) {
@@ -616,7 +561,9 @@ private fun HardeningToggle(
     ) {
         Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
             Text(title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (subtitle != null) {
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
         Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
