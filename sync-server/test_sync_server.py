@@ -6,14 +6,20 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from netlock_sync_server import create_server
+from netlock_sync_server import create_server, is_tailnet_or_loopback
 
 
 class NetLockSyncServerTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp_dir = tempfile.TemporaryDirectory()
         self.data_dir = Path(self.tmp_dir.name)
-        self.server = create_server("127.0.0.1", 0, self.data_dir, token="test-secret-token")
+        self.server = create_server(
+            "127.0.0.1",
+            0,
+            self.data_dir,
+            token="test-secret-token",
+            auth_mode="token",
+        )
         self.port = self.server.server_address[1]
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
@@ -175,6 +181,48 @@ class NetLockSyncServerTest(unittest.TestCase):
             },
         )
         self.assertEqual(bundle["allowedInternetPackages"], ["com.maps", "com.signal"])
+
+    def test_is_tailnet_or_loopback_ip_ranges(self) -> None:
+        self.assertTrue(is_tailnet_or_loopback("100.106.217.111"))
+        self.assertTrue(is_tailnet_or_loopback("100.88.65.106"))
+        self.assertTrue(is_tailnet_or_loopback("fd7a:115c:a1e0::1"))
+        self.assertTrue(is_tailnet_or_loopback("127.0.0.1"))
+        self.assertTrue(is_tailnet_or_loopback("::1"))
+        self.assertTrue(is_tailnet_or_loopback("::ffff:100.88.65.106"))
+
+        self.assertFalse(is_tailnet_or_loopback("192.168.0.50"))
+        self.assertFalse(is_tailnet_or_loopback("10.0.0.5"))
+        self.assertFalse(is_tailnet_or_loopback("8.8.8.8"))
+
+    def test_tailnet_mode_accepts_without_token(self) -> None:
+        tailnet_server = create_server("127.0.0.1", 0, self.data_dir, auth_mode="tailnet")
+        port = tailnet_server.server_address[1]
+        thread = threading.Thread(target=tailnet_server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            req = urllib.request.Request(f"http://127.0.0.1:{port}/health", method="GET")
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                self.assertTrue(json.loads(resp.read().decode("utf-8"))["ok"])
+
+            sync_body = json.dumps({
+                "deviceId": "dev-tailnet",
+                "deviceName": "S23",
+                "pushedAtEpochMs": 2_000_000_000_000,
+            }).encode("utf-8")
+            sync_req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/v1/sync",
+                data=sync_body,
+                method="POST",
+                headers={"Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(sync_req, timeout=5) as resp:
+                self.assertEqual(resp.status, 200)
+                bundle = json.loads(resp.read().decode("utf-8"))
+                self.assertIn("S23", bundle["knownDevices"])
+        finally:
+            tailnet_server.shutdown()
+            tailnet_server.server_close()
 
 
 if __name__ == "__main__":

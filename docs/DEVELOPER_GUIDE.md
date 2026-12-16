@@ -125,7 +125,7 @@ Key Android 10–15 (`minSdk 29`, `compileSdk 35`) API constraints implemented i
   - `GET /health` → `{"ok": true, "serverTimeEpochMs": ..., "revision": ...}`
   - `GET /v1/sync` → returns current `SyncedPolicyBundle`
   - `POST /v1/sync` → accepts `SyncPushPayload`, merges under a `threading.Lock()`, persists atomically to `data/sync_state.json`, returns merged `SyncedPolicyBundle`.
-  - Auth: `Authorization: Bearer <token>` verified with `hmac.compare_digest`.
+  - Auth: Defaults to `--auth-mode tailnet` (trusts loopback and Tailscale IPv4 `100.64.0.0/10` / IPv6 `fd7a:115c:a1e0::/48` peers automatically without a token); `--auth-mode token` enforces `Authorization: Bearer <token>` via `hmac.compare_digest`.
 - **Untrusted-Server Anti-Bypass Rule**: `SyncMergeEngine.mergeRemote()` never accepts a remote loosening change or remote `SyncedPendingIntent` immediately (unless local `delayMinutes == 0`), and never uses remote timestamps to fast-forward a pending countdown. Every remote loosening item starts a full local `delayMinutes` timer anchored to the local `ClockSnapshot`.
 
 ---

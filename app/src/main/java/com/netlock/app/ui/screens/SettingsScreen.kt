@@ -27,8 +27,6 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Sync
-import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -37,7 +35,6 @@ import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -54,8 +51,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.netlock.app.BuildConfig
@@ -91,14 +86,12 @@ fun SettingsScreen(
     var dnsHost by remember(savedDns) { mutableStateOf(savedDns.hostname) }
     var syncEnabled by remember(savedSync.enabled) { mutableStateOf(savedSync.enabled) }
     var syncUrl by remember(savedSync.serverUrl) { mutableStateOf(savedSync.serverUrl) }
-    var syncToken by remember(savedSync.authToken) { mutableStateOf(savedSync.authToken) }
     var syncDeviceName by remember(savedSync.deviceName) {
         mutableStateOf(savedSync.deviceName.ifBlank { Build.MODEL.orEmpty() })
     }
     var editingSync by remember(savedSync.enabled, savedSync.serverUrl) {
         mutableStateOf(!(savedSync.enabled && savedSync.serverUrl.isNotBlank()))
     }
-    var showToken by remember { mutableStateOf(false) }
     var showEssentialAppsPicker by remember { mutableStateOf(false) }
     var showReleaseDialog by remember { mutableStateOf(false) }
 
@@ -142,7 +135,7 @@ fun SettingsScreen(
                         onCheckedChange = {
                             syncEnabled = it
                             if (!it && savedSync.enabled) {
-                                onUpdateSyncConfig(false, syncUrl, syncToken, syncDeviceName)
+                                onUpdateSyncConfig(false, syncUrl, "", syncDeviceName)
                             }
                         }
                     )
@@ -184,23 +177,6 @@ fun SettingsScreen(
                     )
 
                     OutlinedTextField(
-                        value = syncToken,
-                        onValueChange = { syncToken = it },
-                        label = { Text("Token") },
-                        singleLine = true,
-                        visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
-                        trailingIcon = {
-                            IconButton(onClick = { showToken = !showToken }) {
-                                Icon(
-                                    imageVector = if (showToken) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                    contentDescription = if (showToken) "Hide token" else "Show token"
-                                )
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    OutlinedTextField(
                         value = syncDeviceName,
                         onValueChange = { syncDeviceName = it },
                         label = { Text("Device name") },
@@ -214,7 +190,7 @@ fun SettingsScreen(
                     ) {
                         Button(
                             onClick = {
-                                onUpdateSyncConfig(syncEnabled, syncUrl, syncToken, syncDeviceName)
+                                onUpdateSyncConfig(syncEnabled, syncUrl, "", syncDeviceName)
                                 if (syncEnabled && syncUrl.isNotBlank()) editingSync = false
                             },
                             modifier = Modifier.weight(1f)
@@ -222,7 +198,7 @@ fun SettingsScreen(
                             Text("Save")
                         }
                         OutlinedButton(
-                            onClick = { onTestSyncConnection(syncUrl, syncToken) },
+                            onClick = { onTestSyncConnection(syncUrl, "") },
                             enabled = syncUrl.isNotBlank(),
                             modifier = Modifier.weight(1f)
                         ) {

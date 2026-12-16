@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import hmac
+import ipaddress
 import json
 import os
 import secrets
@@ -24,6 +25,24 @@ from pathlib import Path
 from typing import Any
 
 TOMBSTONE_RETENTION_MS = 90 * 24 * 60 * 60 * 1000
+TAILSCALE_IPV4_NET = ipaddress.ip_network("100.64.0.0/10")
+TAILSCALE_IPV6_NET = ipaddress.ip_network("fd7a:115c:a1e0::/48")
+
+
+def is_tailnet_or_loopback(ip_str: str) -> bool:
+    """Return True if [ip_str] is loopback or within Tailscale CGNAT/ULA ranges."""
+    try:
+        raw = ip_str.split("%", 1)[0].strip()
+        addr = ipaddress.ip_address(raw)
+        if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+            addr = addr.ipv4_mapped
+        if addr.is_loopback:
+            return True
+        if isinstance(addr, ipaddress.IPv4Address):
+            return addr in TAILSCALE_IPV4_NET
+        return addr in TAILSCALE_IPV6_NET
+    except ValueError:
+        return False
 
 
 def now_epoch_ms() -> int:
@@ -45,12 +64,18 @@ def prune_tombstones(tombstones: dict[str, int], current_ms: int) -> dict[str, i
 class SyncStore:
     """Thread-safe JSON-backed state store for NetLock sync."""
 
-    def __init__(self, data_dir: Path, token_override: str | None = None) -> None:
+    def __init__(
+        self,
+        data_dir: Path,
+        token_override: str | None = None,
+        auth_mode: str = "tailnet",
+    ) -> None:
         self.data_dir = Path(data_dir)
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.state_path = self.data_dir / "sync_state.json"
         self.config_path = self.data_dir / "sync_config.json"
         self._lock = threading.Lock()
+        self.auth_mode = auth_mode
         self.token = self._load_or_create_token(token_override)
         self.state = self._load_state()
 
@@ -247,6 +272,8 @@ class NetLockRequestHandler(BaseHTTPRequestHandler):
         print(f"[{timestamp}] {self.address_string()} - {format % args}")
 
     def _check_auth(self) -> bool:
+        if self.store.auth_mode == "tailnet" and is_tailnet_or_loopback(self.client_address[0]):
+            return True
         auth_header = self.headers.get("Authorization", "")
         if not auth_header.startswith("Bearer "):
             self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "Missing Bearer token"})
@@ -302,8 +329,14 @@ class NetLockRequestHandler(BaseHTTPRequestHandler):
         self._send_json(HTTPStatus.OK, bundle)
 
 
-def create_server(host: str, port: int, data_dir: Path, token: str | None = None) -> ThreadingHTTPServer:
-    store = SyncStore(data_dir=data_dir, token_override=token)
+def create_server(
+    host: str,
+    port: int,
+    data_dir: Path,
+    token: str | None = None,
+    auth_mode: str = "tailnet",
+) -> ThreadingHTTPServer:
+    store = SyncStore(data_dir=data_dir, token_override=token, auth_mode=auth_mode)
     httpd = ThreadingHTTPServer((host, port), NetLockRequestHandler)
     httpd.sync_store = store  # type: ignore[attr-defined]
     return httpd
@@ -327,9 +360,16 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8765, help="TCP port (default: 8765)")
     parser.add_argument("--data-dir", type=Path, default=default_data_dir, help="Directory for state JSON files")
     parser.add_argument("--token", default=None, help="Optional fixed Bearer token")
+    parser.add_argument(
+        "--auth-mode",
+        choices=["tailnet", "token"],
+        default=None,
+        help="Auth mode: 'tailnet' (default, trusts Tailscale/loopback IPs without token) or 'token'",
+    )
     args = parser.parse_args()
 
-    httpd = create_server(args.host, args.port, args.data_dir, args.token)
+    auth_mode = args.auth_mode or ("token" if args.token else "tailnet")
+    httpd = create_server(args.host, args.port, args.data_dir, args.token, auth_mode=auth_mode)
     store: SyncStore = httpd.sync_store  # type: ignore[attr-defined]
     ts_ip = detect_tailscale_ip()
 
@@ -338,7 +378,11 @@ def main() -> None:
     print(f"Listening on   : http://{args.host}:{args.port}")
     if ts_ip:
         print(f"Tailscale URL  : http://{ts_ip}:{args.port}")
-    print(f"Bearer Token   : {store.token}")
+    if auth_mode == "tailnet":
+        print("Auth mode      : tailnet (Tailscale devices accepted automatically; no token required)")
+    else:
+        print("Auth mode      : token (Bearer token required)")
+        print(f"Bearer Token   : {store.token}")
     print("Press Ctrl+C to stop.")
     try:
         httpd.serve_forever()

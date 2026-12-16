@@ -103,8 +103,8 @@ Upgrades preserve your Device Owner status, local schedules, active timers, and 
 
 ### Settings Tab
 - **Tailscale Sync**:
-  - Toggle sync on/off, set your sync server URL (e.g., `http://100.106.217.111:8765`), paste the Bearer token, and give the device a friendly name (e.g., `Galaxy S23`).
-  - Once configured, the form collapses into a compact summary with **Sync Now** and **Edit** buttons.
+  - Toggle sync on/off, enter your sync server URL (e.g., `http://100.106.217.111:8765`), and give the device a friendly name (e.g., `Galaxy S23`). No token is needed when connecting over your Tailnet.
+  - Once configured, the form collapses into a compact summary with **Sync** and **Edit** buttons.
 - **Essential Internet Apps**:
   - Exclude specific apps (e.g., Maps, Transit, Banking) from whole-internet blackouts. Removing an app applies immediately; adding an app waits for your delay.
   - Scope selector (`This Device` / `All Devices`).
@@ -146,7 +146,7 @@ Upgrades preserve your Device Owner status, local schedules, active timers, and 
    systemctl --user enable --now netlock-sync.service
    sudo loginctl enable-linger $USER
    ```
-4. Read your auto-generated Bearer token in `~/netlock-sync/data/sync_config.json` and ensure port `8765/tcp` is open in `firewalld`:
+4. Ensure port `8765/tcp` is open in `firewalld` (devices on your Tailnet are trusted automatically without a Bearer token in default `--auth-mode tailnet` mode; pass `--auth-mode token` if you ever want token auth instead):
    ```bash
    sudo firewall-cmd --add-port=8765/tcp --permanent
    sudo firewall-cmd --reload
