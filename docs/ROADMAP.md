@@ -20,3 +20,8 @@ All items below can be added as clean in-place updates (`adb install -r app-rele
 6. **Scheduled Private DNS Profile (`setGlobalPrivateDnsModeSpecifiedHost`)** *(baseline implemented)* — Switch to a strict filtering DNS (e.g., NextDNS / ControlD / Cloudflare Family) for specific focus/bedtime windows.
 7. **Named App Groups / Presets** *(planned)* — Reusable bundles (e.g. `Socials`, `Browsers`, `Deep Work`) selectable from both Control (immediate) and Schedules.
 8. **Optional Extras** *(planned, opt-in)* — Hotspot/Tethering lock (`DISALLOW_CONFIG_TETHERING`) and Do Not Disturb / Status Bar hide (`setStatusBarDisabled`).
+
+### 3. Scoped Sync Device Groups *(planned)*
+- **Isolated Group Namespaces (`groups[groupId]` in `sync_state.json`)**: Devices join a named group (e.g. `phones`, `tablets`, `study-devices`). Each group maintains its own schedules, delay, hardening, Private DNS, essential apps, and `knownDevices`—strictly isolated so devices outside a group cannot see or pull that group's state or membership.
+- **Anti-Bypass Membership Rules**: Joining a group or adding a device to a group applies immediately (tightening), while leaving a group or switching to a looser group is delay-gated (`delayMinutes`).
+- **Backwards-Compatible Scope**: Existing `This Device` (`LOCAL`) and `All Devices` (`default` / global group) continue working seamlessly alongside per-group sync.
