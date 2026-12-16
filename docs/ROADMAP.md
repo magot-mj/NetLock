@@ -28,3 +28,4 @@ All items below can be added as clean in-place updates (`adb install -r app-rele
 
 ### 4. Usability & Defaults Polish *(planned)*
 - **Default `Lock VPN settings` (`lockVpn`) to Off**: Change `HardeningConfig.lockVpn` default from `true` to `false` on fresh installs so Tailscale can connect/toggle freely between blackouts without waiting out the release delay (NetLock still enforces always-on VPN lockdown automatically during active blackouts).
+- **Per-Schedule Essential Apps Toggle**: Let each internet-blocking schedule choose whether to allow `Essential Internet Apps` or enforce a strict total blackout, with stricter overlapping rules taking precedence (tightening immediate, loosening delay-gated).
