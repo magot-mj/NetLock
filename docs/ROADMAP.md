@@ -25,3 +25,6 @@ All items below can be added as clean in-place updates (`adb install -r app-rele
 - **Isolated Group Namespaces (`groups[groupId]` in `sync_state.json`)**: Devices join a named group (e.g. `phones`, `tablets`, `study-devices`). Each group maintains its own schedules, delay, hardening, Private DNS, essential apps, and `knownDevices`—strictly isolated so devices outside a group cannot see or pull that group's state or membership.
 - **Anti-Bypass Membership Rules**: Joining a group or adding a device to a group applies immediately (tightening), while leaving a group or switching to a looser group is delay-gated (`delayMinutes`).
 - **Backwards-Compatible Scope**: Existing `This Device` (`LOCAL`) and `All Devices` (`default` / global group) continue working seamlessly alongside per-group sync.
+
+### 4. Usability & Defaults Polish *(planned)*
+- **Default `Lock VPN settings` (`lockVpn`) to Off**: Change `HardeningConfig.lockVpn` default from `true` to `false` on fresh installs so Tailscale can connect/toggle freely between blackouts without waiting out the release delay (NetLock still enforces always-on VPN lockdown automatically during active blackouts).
