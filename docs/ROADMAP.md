@@ -1,0 +1,22 @@
+# NetLock Feature Roadmap (Post-Release Updates)
+
+All items below can be added as clean in-place updates (`adb install -r app-release.apk`) signed with `netlock-release.jks` without removing Device Owner or accounts.
+
+---
+
+## Generalized Architecture: Triggers × Block Actions
+
+### 1. Triggers (When a Rule Applies)
+1. **Immediate (Kill Switch / Focus Lock)** *(implemented for internet)* — Fixed countdown (`15m`–`8h` or custom), extend-only, no early unlock. Extend to optionally trigger any combination of block actions below.
+2. **One-Time Schedule** *(planned)* — Specific start and end date/time (e.g., exam or travel block), auto-clears once completed.
+3. **Recurring Schedule** *(implemented)* — Weekly days + time window (same-day, overnight, or 24-hour always-on).
+
+### 2. Block Actions (Native Device Owner Enforcement)
+1. **Internet Blackhole (`BlackholeVpnService` + `setAlwaysOnVpnPackage`)** *(implemented)* — Strict total blackout or essential-apps-only (`allowedInternetPackages`).
+2. **Blocklist App Suspension (`setPackagesSuspended`)** *(implemented in Schedules)* — Grays out chosen apps and blocks launching everywhere.
+3. **Allowlist Mode / "Focus Only"** *(planned)* — Pick only the 2–5 apps you want allowed; NetLock automatically suspends every other non-protected user app (`setPackagesSuspended` inverted).
+4. **Hide Apps (`setApplicationHidden`)** *(planned)* — Stronger than suspend: removes selected apps from launcher, drawer, search, and notifications without wiping app data.
+5. **Block New App Installs (`DISALLOW_INSTALL_APPS` + `DISALLOW_INSTALL_UNKNOWN_SOURCES`)** *(planned)* — Prevents bypassing app blocks by installing another browser or app from Play Store / APK sideloading during an active lock.
+6. **Scheduled Private DNS Profile (`setGlobalPrivateDnsModeSpecifiedHost`)** *(baseline implemented)* — Switch to a strict filtering DNS (e.g., NextDNS / ControlD / Cloudflare Family) for specific focus/bedtime windows.
+7. **Named App Groups / Presets** *(planned)* — Reusable bundles (e.g. `Socials`, `Browsers`, `Deep Work`) selectable from both Control (immediate) and Schedules.
+8. **Optional Extras** *(planned, opt-in)* — Hotspot/Tethering lock (`DISALLOW_CONFIG_TETHERING`) and Do Not Disturb / Status Bar hide (`setStatusBarDisabled`).
