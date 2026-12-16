@@ -30,7 +30,8 @@ object ProtectedPackages {
         "com.google.android.dialer",
         "com.google.android.apps.messaging",
         "com.google.android.gms",
-        "com.android.vending"
+        "com.android.vending",
+        "com.tailscale.ipn"
     )
 
     fun getProtectedSet(context: Context): Set<String> {
