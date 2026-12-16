@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">NetLock</string>
+    <string name="device_admin_description">Device Owner controller for internet blackhole, blackout schedules, and anti-tamper protection.</string>
+    <string name="notification_channel_name">NetLock Protection Status</string>
+    <string name="notification_channel_description">Persistent status notification while the blackhole VPN internet lock is active.</string>
+</resources>

@@ -1,0 +1,24 @@
+# Gradle & Android build outputs
+.gradle/
+build/
+app/build/
+local.properties
+captures/
+*.apk
+*.aab
+*.ap_
+
+# IDE & OS metadata
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Signing secrets
+*.jks
+*.keystore
+
+# Sync server runtime state & Python bytecode
+sync-server/data/
+**/__pycache__/
+*.pyc
