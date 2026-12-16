@@ -162,6 +162,20 @@ class NetLockSyncServerTest(unittest.TestCase):
         self.assertEqual(b_cancelled["pendingIntents"], [])
         self.assertIn("intent-1", b_cancelled["cancelledPendingIds"])
 
+    def test_allowed_internet_packages_sync(self) -> None:
+        _, bundle = self._request(
+            "/v1/sync",
+            method="POST",
+            body={
+                "deviceId": "dev-a",
+                "deviceName": "S24",
+                "pushedAtEpochMs": 2_000_000_000_000,
+                "allowedInternetPackages": ["com.signal", "com.maps"],
+                "allowedInternetAppsUpdatedAtEpochMs": 2_000_000_000_000,
+            },
+        )
+        self.assertEqual(bundle["allowedInternetPackages"], ["com.maps", "com.signal"])
+
 
 if __name__ == "__main__":
     unittest.main()

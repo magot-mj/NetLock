@@ -23,6 +23,8 @@ data class SyncPushPayload(
     val hardeningUpdatedAtEpochMs: Long? = null,
     val privateDns: PrivateDnsConfig? = null,
     val privateDnsUpdatedAtEpochMs: Long? = null,
+    val allowedInternetPackages: Set<String>? = null,
+    val allowedInternetAppsUpdatedAtEpochMs: Long? = null,
     val pendingIntents: List<SyncedPendingIntent> = emptyList(),
     val cancelledPendingIds: Map<String, Long> = emptyMap()
 )
@@ -39,6 +41,8 @@ data class SyncedPolicyBundle(
     val hardeningUpdatedAtEpochMs: Long = 0L,
     val privateDns: PrivateDnsConfig? = null,
     val privateDnsUpdatedAtEpochMs: Long = 0L,
+    val allowedInternetPackages: Set<String>? = null,
+    val allowedInternetAppsUpdatedAtEpochMs: Long = 0L,
     val pendingIntents: List<SyncedPendingIntent> = emptyList(),
     val cancelledPendingIds: Map<String, Long> = emptyMap(),
     val knownDevices: Map<String, Long> = emptyMap()

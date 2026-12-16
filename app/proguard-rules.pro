@@ -10,6 +10,7 @@
 -keepclasseswithmembers class kotlinx.serialization.json.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
+-keep class com.netlock.app.model.** { *; }
 -keep,includedescriptorclasses class com.netlock.app.model.**$$serializer { *; }
 -keepclassmembers class com.netlock.app.model.** {
     *** Companion;

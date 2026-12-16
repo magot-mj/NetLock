@@ -61,23 +61,29 @@ class DpcController(context: Context) {
 
     fun applyInternetBlock(
         blockAllInternet: Boolean,
+        lockdownAllowlist: Set<String>,
         privateDnsWhenAllowed: PrivateDnsConfig
     ) {
         if (!isDeviceOwner()) return
 
         if (blockAllInternet) {
-            // Turn Private DNS off during blackhole so DoT queries do not bypass or leak
-            runCatching {
-                @Suppress("DEPRECATION")
-                dpm.setGlobalSetting(admin, "private_dns_mode", "off")
-            }.onFailure {
-                Log.w(TAG, "Disabling Private DNS via setGlobalSetting failed", it)
+            if (lockdownAllowlist.isEmpty()) {
+                // Turn Private DNS off during total blackhole so DoT queries do not leak
+                runCatching {
+                    @Suppress("DEPRECATION")
+                    dpm.setGlobalSetting(admin, "private_dns_mode", "off")
+                }.onFailure {
+                    Log.w(TAG, "Disabling Private DNS via setGlobalSetting failed", it)
+                }
+            } else {
+                // Essential apps bypass the blackhole, so honor configured baseline DNS
+                applyPrivateDnsPolicy(privateDnsWhenAllowed)
             }
             setUserRestriction(UserManager.DISALLOW_CONFIG_PRIVATE_DNS, true)
             setUserRestriction(UserManager.DISALLOW_CONFIG_VPN, true)
 
             runCatching {
-                dpm.setAlwaysOnVpnPackage(admin, appContext.packageName, true, emptySet())
+                dpm.setAlwaysOnVpnPackage(admin, appContext.packageName, true, lockdownAllowlist)
             }.onFailure {
                 Log.w(TAG, "setAlwaysOnVpnPackage(lockdown=true) failed", it)
             }

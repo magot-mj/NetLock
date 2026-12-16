@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Monochrome shield outline + solid lock for One UI themed icons -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M54,28L35,36V51.5C35,64.2 43,76 54,79.8C65,76 73,64.2 73,51.5V36L54,28Z"
+        android:strokeWidth="3.2"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineJoin="round" />
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M48,51.5V47.5C48,44.2 50.7,41.5 54,41.5C57.3,41.5 60,44.2 60,47.5V51.5"
+        android:strokeWidth="3"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M45.5,51.5H62.5C63.6,51.5 64.5,52.4 64.5,53.5V64.5C64.5,65.6 63.6,66.5 62.5,66.5H45.5C44.4,66.5 43.5,65.6 43.5,64.5V53.5C43.5,52.4 44.4,51.5 45.5,51.5Z" />
+</vector>

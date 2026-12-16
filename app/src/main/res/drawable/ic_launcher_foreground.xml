@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Minimalist geometric shield centered in 66dp safe zone -->
+    <path
+        android:fillColor="#3B82F6"
+        android:pathData="M54,27L34,35.5V51.5C34,64.8 42.5,77.1 54,81C65.5,77.1 74,64.8 74,51.5V35.5L54,27Z" />
+    <!-- Padlock shackle -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M47,51V46.5C47,42.6 50.1,39.5 54,39.5C57.9,39.5 61,42.6 61,46.5V51"
+        android:strokeWidth="3.5"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round" />
+    <!-- Padlock body -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M45,51H63C64.1,51 65,51.9 65,53V65C65,66.1 64.1,67 63,67H45C43.9,67 43,66.1 43,65V53C43,51.9 43.9,51 45,51Z" />
+    <!-- Keyhole -->
+    <path
+        android:fillColor="#1E3A8A"
+        android:pathData="M54,56.5A2.2,2.2 0 1,0 54,60.9A2.2,2.2 0 1,0 54,56.5ZM53,60H55V63.5H53Z" />
+</vector>

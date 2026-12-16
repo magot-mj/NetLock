@@ -174,14 +174,15 @@ class NetLockViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun engageKillSwitch(durationMinutes: Int) {
+    fun engageKillSwitch(durationMinutes: Int, allowEssentialApps: Boolean = false) {
         val durationMs = durationMinutes.toLong() * 60_000L
         applyMutation(triggerSync = false) { policy, clock ->
             DelayClassifier.engageOrExtendKillSwitch(
                 policy = policy,
                 durationMs = durationMs,
                 isExtension = false,
-                clock = clock
+                clock = clock,
+                allowEssentialApps = allowEssentialApps
             )
         }
     }
@@ -235,6 +236,12 @@ class NetLockViewModel(application: Application) : AndroidViewModel(application)
     fun updatePrivateDns(updated: PrivateDnsConfig) {
         applyMutation { policy, clock ->
             DelayClassifier.requestPrivateDnsChange(policy, updated, clock)
+        }
+    }
+
+    fun updateAllowedInternetApps(packages: Set<String>) {
+        applyMutation { policy, clock ->
+            DelayClassifier.requestAllowedInternetAppsChange(policy, packages, clock)
         }
     }
 

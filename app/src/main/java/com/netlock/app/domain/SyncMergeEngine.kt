@@ -53,6 +53,8 @@ object SyncMergeEngine {
             hardeningUpdatedAtEpochMs = if (policy.hardeningScope == PolicyScope.ALL_DEVICES) policy.hardeningUpdatedAtEpochMs else null,
             privateDns = if (policy.privateDnsScope == PolicyScope.ALL_DEVICES) policy.privateDns else null,
             privateDnsUpdatedAtEpochMs = if (policy.privateDnsScope == PolicyScope.ALL_DEVICES) policy.privateDnsUpdatedAtEpochMs else null,
+            allowedInternetPackages = if (policy.allowedInternetAppsScope == PolicyScope.ALL_DEVICES) policy.allowedInternetPackages else null,
+            allowedInternetAppsUpdatedAtEpochMs = if (policy.allowedInternetAppsScope == PolicyScope.ALL_DEVICES) policy.allowedInternetAppsUpdatedAtEpochMs else null,
             pendingIntents = syncedIntents,
             cancelledPendingIds = policy.cancelledSyncedPendingIds
         )
@@ -272,6 +274,45 @@ object SyncMergeEngine {
             }
         }
 
+        // 6b. Merge allowedInternetPackages if local allowedInternetAppsScope == ALL_DEVICES
+        val remoteAllowed = remote.allowedInternetPackages
+        if (working.allowedInternetAppsScope == PolicyScope.ALL_DEVICES &&
+            remoteAllowed != null &&
+            remote.allowedInternetAppsUpdatedAtEpochMs > working.allowedInternetAppsUpdatedAtEpochMs
+        ) {
+            val intersected = working.allowedInternetPackages.intersect(remoteAllowed)
+            if (intersected != working.allowedInternetPackages) {
+                working = working.copy(
+                    allowedInternetPackages = intersected,
+                    allowedInternetAppsUpdatedAtEpochMs = remote.allowedInternetAppsUpdatedAtEpochMs
+                )
+                immediateChanges++
+            }
+            val added = remoteAllowed - working.allowedInternetPackages
+            if (added.isNotEmpty()) {
+                if (working.delayMinutes == 0) {
+                    working = working.copy(
+                        allowedInternetPackages = remoteAllowed,
+                        allowedInternetAppsUpdatedAtEpochMs = remote.allowedInternetAppsUpdatedAtEpochMs
+                    )
+                    immediateChanges++
+                } else {
+                    if (enqueueOrReplaceDeduped(
+                            pendingList = pendingList,
+                            id = null,
+                            summary = "Synced: Allow ${added.size} essential internet app(s)",
+                            action = PendingChangeAction.LoosenAllowedInternetApps(remoteAllowed),
+                            dedupKey = "loosen_allowed_internet_apps",
+                            delayMinutes = working.delayMinutes,
+                            clock = clock
+                        )
+                    ) {
+                        queuedChanges++
+                    }
+                }
+            }
+        }
+
         // 7. Merge remote pending intents (starts local delay timer on this device!)
         for (intent in remote.pendingIntents) {
             if (intent.id in mergedCancelled) continue
@@ -365,6 +406,10 @@ object SyncMergeEngine {
             is PendingChangeAction.LoosenPrivateDns ->
                 policy.privateDnsScope == PolicyScope.ALL_DEVICES && action.updatedPrivateDns != policy.privateDns
 
+            is PendingChangeAction.LoosenAllowedInternetApps ->
+                policy.allowedInternetAppsScope == PolicyScope.ALL_DEVICES &&
+                    action.updatedPackages != policy.allowedInternetPackages
+
             is PendingChangeAction.LoosenPolicyScope,
             PendingChangeAction.ReleaseDeviceOwner -> false
         }
@@ -377,6 +422,7 @@ object SyncMergeEngine {
         is PendingChangeAction.LoosenSchedule -> "edit_schedule:${action.updatedSchedule.id}"
         is PendingChangeAction.LoosenHardening -> "loosen_hardening"
         is PendingChangeAction.LoosenPrivateDns -> "loosen_private_dns"
+        is PendingChangeAction.LoosenAllowedInternetApps -> "loosen_allowed_internet_apps"
         is PendingChangeAction.LoosenPolicyScope -> "loosen_scope:${action.setting.name}"
         PendingChangeAction.ReleaseDeviceOwner -> "release_device_owner"
     }

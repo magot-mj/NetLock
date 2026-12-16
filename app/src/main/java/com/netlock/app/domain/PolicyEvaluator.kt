@@ -112,6 +112,12 @@ object PolicyEvaluator {
             .flatMap { it.blockedPackages }
             .toSet()
 
+        val effectiveAllowedInternetPackages = when {
+            !blockAllInternet -> emptySet()
+            killSwitchActive && working.killSwitch?.allowEssentialApps != true -> emptySet()
+            else -> working.allowedInternetPackages
+        }
+
         // 4. Compute earliest upcoming transition timestamp
         val nextTransitionEpochMs = computeNextTransitionEpochMs(
             policy = working,
@@ -119,6 +125,12 @@ object PolicyEvaluator {
             clock = clock,
             nowZdt = zdt
         )
+
+        val internetBlockEndsAtEpochMs = when {
+            !blockAllInternet -> null
+            killSwitchActive -> clock.epochMs + killSwitchRemainingMs
+            else -> nextTransitionEpochMs
+        }
 
         return EvaluationResult(
             updatedPolicy = working,
@@ -128,6 +140,8 @@ object PolicyEvaluator {
             activeScheduleIds = activeScheduleIds,
             blockAllInternet = blockAllInternet,
             desiredSuspendedPackages = desiredSuspendedPackages,
+            effectiveAllowedInternetPackages = effectiveAllowedInternetPackages,
+            internetBlockEndsAtEpochMs = internetBlockEndsAtEpochMs,
             nextTransitionEpochMs = nextTransitionEpochMs
         )
     }
@@ -193,6 +207,13 @@ object PolicyEvaluator {
                 )
             }
 
+            is PendingChangeAction.LoosenAllowedInternetApps -> {
+                policy.copy(
+                    allowedInternetPackages = action.updatedPackages,
+                    allowedInternetAppsUpdatedAtEpochMs = clock.epochMs
+                )
+            }
+
             is PendingChangeAction.LoosenPolicyScope -> {
                 when (action.setting) {
                     ScopedSetting.DELAY -> policy.copy(
@@ -206,6 +227,10 @@ object PolicyEvaluator {
                     ScopedSetting.PRIVATE_DNS -> policy.copy(
                         privateDnsScope = action.newScope,
                         privateDnsUpdatedAtEpochMs = clock.epochMs
+                    )
+                    ScopedSetting.ALLOWED_INTERNET_APPS -> policy.copy(
+                        allowedInternetAppsScope = action.newScope,
+                        allowedInternetAppsUpdatedAtEpochMs = clock.epochMs
                     )
                 }
             }

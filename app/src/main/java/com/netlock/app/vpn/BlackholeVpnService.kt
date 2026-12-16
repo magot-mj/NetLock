@@ -24,6 +24,7 @@ class BlackholeVpnService : VpnService() {
 
     private var tunInterface: ParcelFileDescriptor? = null
     private var drainThread: Thread? = null
+    private var activeAllowlist: Set<String>? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
@@ -32,13 +33,16 @@ class BlackholeVpnService : VpnService() {
             return START_NOT_STICKY
         }
 
-        // Always enter foreground before checking policy so startForegroundService()
-        // never throws ForegroundServiceDidNotStartInTimeException if a timer just expired.
-        enterForeground()
-
         val repo = PolicyRepository.getInstance(applicationContext)
         val clock = PolicyEnforcer.createClockSnapshot(applicationContext)
         val eval = PolicyEvaluator.evaluate(repo.getCurrent(), clock)
+
+        // Always enter foreground before possibly calling stopSelf() so startForegroundService()
+        // never throws ForegroundServiceDidNotStartInTimeException on Android 12+.
+        enterForeground(
+            endsAtEpochMs = eval.internetBlockEndsAtEpochMs,
+            allowedAppsCount = eval.effectiveAllowedInternetPackages.size
+        )
 
         if (!eval.blockAllInternet) {
             stopBlackhole()
@@ -46,7 +50,7 @@ class BlackholeVpnService : VpnService() {
             return START_NOT_STICKY
         }
 
-        startBlackholeIfNeeded()
+        startOrUpdateBlackhole(eval.effectiveAllowedInternetPackages)
         return START_STICKY
     }
 
@@ -60,7 +64,7 @@ class BlackholeVpnService : VpnService() {
         super.onDestroy()
     }
 
-    private fun enterForeground() {
+    private fun enterForeground(endsAtEpochMs: Long?, allowedAppsCount: Int) {
         ensureNotificationChannel(applicationContext)
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -72,15 +76,30 @@ class BlackholeVpnService : VpnService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_lock_lock)
-            .setContentTitle("NetLock Internet Blackhole Active")
-            .setContentText("All IPv4 and IPv6 traffic is locked until timer or blackout ends.")
+        val statusText = if (allowedAppsCount > 0) {
+            "Internet locked ($allowedAppsCount essential app(s) allowed)."
+        } else {
+            "All IPv4 and IPv6 traffic is locked."
+        }
+
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_netlock)
+            .setContentTitle("NetLock Internet Lock Active")
+            .setContentText(statusText)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setContentIntent(contentPendingIntent)
-            .build()
+
+        if (endsAtEpochMs != null) {
+            builder
+                .setWhen(endsAtEpochMs)
+                .setShowWhen(true)
+                .setUsesChronometer(true)
+                .setChronometerCountDown(true)
+        }
+
+        val notification: Notification = builder.build()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(
@@ -94,8 +113,15 @@ class BlackholeVpnService : VpnService() {
     }
 
     @Synchronized
-    private fun startBlackholeIfNeeded() {
-        if (tunInterface != null) return
+    private fun startOrUpdateBlackhole(allowedPackages: Set<String>) {
+        if (tunInterface != null && activeAllowlist == allowedPackages) return
+
+        // Close any previous TUN before establishing updated routes/exclusions
+        drainThread?.interrupt()
+        drainThread = null
+        runCatching { tunInterface?.close() }
+        tunInterface = null
+        activeAllowlist = null
 
         val builder = Builder()
             .setSession("NetLock Blackhole")
@@ -108,11 +134,17 @@ class BlackholeVpnService : VpnService() {
             .addDnsServer("fd00:dead:beef::2")
             .setBlocking(true)
 
+        for (pkg in allowedPackages) {
+            runCatching { builder.addDisallowedApplication(pkg) }
+                .onFailure { Log.w(TAG, "Could not exclude $pkg from blackhole VPN", it) }
+        }
+
         val established = runCatching { builder.establish() }
             .onFailure { Log.e(TAG, "Failed to establish blackhole TUN interface", it) }
             .getOrNull() ?: return
 
         tunInterface = established
+        activeAllowlist = allowedPackages
         val fd = established.fileDescriptor
         val worker = Thread({
             val buffer = ByteArray(32768)
@@ -141,6 +173,7 @@ class BlackholeVpnService : VpnService() {
         drainThread = null
         runCatching { tunInterface?.close() }
         tunInterface = null
+        activeAllowlist = null
         stopForeground(STOP_FOREGROUND_REMOVE)
     }
 

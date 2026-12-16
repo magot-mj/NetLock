@@ -82,6 +82,8 @@ class SyncStore:
             "hardeningUpdatedAtEpochMs": 0,
             "privateDns": None,
             "privateDnsUpdatedAtEpochMs": 0,
+            "allowedInternetPackages": None,
+            "allowedInternetAppsUpdatedAtEpochMs": 0,
             "pendingIntents": {},
             "cancelledPendingIds": {},
             "knownDevices": {},
@@ -171,6 +173,17 @@ class SyncStore:
                     self.state["privateDns"] = incoming_dns
                     self.state["privateDnsUpdatedAtEpochMs"] = incoming_dns_ts
 
+            # 5b. Merge allowedInternetPackages (only when provided)
+            incoming_allowed = payload.get("allowedInternetPackages")
+            incoming_allowed_ts = int(payload.get("allowedInternetAppsUpdatedAtEpochMs") or 0)
+            if incoming_allowed is not None:
+                if (
+                    self.state["allowedInternetPackages"] is None
+                    or incoming_allowed_ts >= int(self.state["allowedInternetAppsUpdatedAtEpochMs"])
+                ):
+                    self.state["allowedInternetPackages"] = sorted({str(p) for p in incoming_allowed if str(p).strip()})
+                    self.state["allowedInternetAppsUpdatedAtEpochMs"] = incoming_allowed_ts
+
             # 6. Merge cancelled pending tombstones + pending intents
             cancelled: dict[str, int] = dict(self.state["cancelledPendingIds"])
             for pid, ts in (payload.get("cancelledPendingIds") or {}).items():
@@ -214,6 +227,8 @@ class SyncStore:
             "hardeningUpdatedAtEpochMs": int(self.state["hardeningUpdatedAtEpochMs"]),
             "privateDns": self.state["privateDns"],
             "privateDnsUpdatedAtEpochMs": int(self.state["privateDnsUpdatedAtEpochMs"]),
+            "allowedInternetPackages": self.state["allowedInternetPackages"],
+            "allowedInternetAppsUpdatedAtEpochMs": int(self.state["allowedInternetAppsUpdatedAtEpochMs"]),
             "pendingIntents": list(self.state["pendingIntents"].values()),
             "cancelledPendingIds": dict(self.state["cancelledPendingIds"]),
             "knownDevices": dict(self.state["knownDevices"]),

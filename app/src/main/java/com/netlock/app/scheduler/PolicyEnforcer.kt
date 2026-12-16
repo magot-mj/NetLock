@@ -56,6 +56,7 @@ object PolicyEnforcer {
                 )
                 dpc.applyInternetBlock(
                     blockAllInternet = eval.blockAllInternet,
+                    lockdownAllowlist = eval.effectiveAllowedInternetPackages,
                     privateDnsWhenAllowed = nextPolicy.privateDns
                 )
 

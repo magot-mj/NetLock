@@ -19,7 +19,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Block
-import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Refresh
@@ -38,6 +37,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -64,7 +64,7 @@ private const val ADB_COMMAND =
 @Composable
 fun ControlScreen(
     uiState: NetLockUiState,
-    onEngageKillSwitch: (Int) -> Unit,
+    onEngageKillSwitch: (Int, Boolean) -> Unit,
     onExtendKillSwitch: (Int) -> Unit,
     onRefreshStatus: () -> Unit,
     onShowMessage: (String) -> Unit,
@@ -79,6 +79,7 @@ fun ControlScreen(
 
     var selectedMinutes by remember { mutableIntStateOf(60) }
     var customMinutesText by remember { mutableStateOf("") }
+    var allowEssentialApps by remember { mutableStateOf(false) }
     var showConfirmKillSwitch by remember { mutableStateOf(false) }
 
     val effectiveDurationMinutes = customMinutesText.toIntOrNull()?.takeIf { it > 0 } ?: selectedMinutes
@@ -182,14 +183,15 @@ fun ControlScreen(
                     )
                 }
 
-                if (ksActive && eval != null) {
+                if (ksActive) {
                     val ks = uiState.policy.killSwitch
                     val totalMs = (ks?.durationMs ?: 1L).coerceAtLeast(1L)
-                    val progress = (1f - (eval.killSwitchRemainingMs.toFloat() / totalMs.toFloat()))
+                    val remainingMs = eval?.killSwitchRemainingMs ?: 0L
+                    val progress = (1f - (remainingMs.toFloat() / totalMs.toFloat()))
                         .coerceIn(0f, 1f)
 
                     Text(
-                        text = NetLockViewModel.formatCountdown(eval.killSwitchRemainingMs),
+                        text = NetLockViewModel.formatCountdown(remainingMs),
                         style = MaterialTheme.typography.displayMedium,
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.Bold,
@@ -205,7 +207,11 @@ fun ControlScreen(
                     )
 
                     Text(
-                        text = "No early unlock. Blackhole VPN + Private DNS lock remain enforced until 00:00:00 (tamper-resistant monotonic timer).",
+                        text = if (ks?.allowEssentialApps == true && uiState.policy.allowedInternetPackages.isNotEmpty()) {
+                            "No early unlock. Essential apps (${uiState.policy.allowedInternetPackages.size}) allowed."
+                        } else {
+                            "No early unlock. All internet locked until 00:00:00."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -228,8 +234,8 @@ fun ControlScreen(
                     }
                 } else {
                     Text(
-                        text = "Instantly locks all IPv4/IPv6 internet access via Always-On Blackhole VPN and disables Private DNS for a fixed duration. Cannot be cancelled early.",
-                        style = MaterialTheme.typography.bodyMedium,
+                        text = "Locks IPv4/IPv6 + Private DNS until timer ends. No early unlock.",
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
@@ -261,6 +267,23 @@ fun ControlScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
 
+                    if (uiState.policy.allowedInternetPackages.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Allow ${uiState.policy.allowedInternetPackages.size} essential app(s)",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Switch(
+                                checked = allowEssentialApps,
+                                onCheckedChange = { allowEssentialApps = it }
+                            )
+                        }
+                    }
+
                     Button(
                         onClick = { showConfirmKillSwitch = true },
                         enabled = effectiveDurationMinutes >= 1,
@@ -283,20 +306,19 @@ fun ControlScreen(
             }
         }
 
-        // Quick One UI Health Summary
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text(
-                    text = "Enforcement Readiness",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold
-                )
-                ReadinessRow("Device Owner DPC", uiState.diagnostics.isDeviceOwner)
-                ReadinessRow("Unrestricted Battery", uiState.diagnostics.isIgnoringBatteryOptimizations)
-                ReadinessRow("Exact Transition Alarms", uiState.diagnostics.canScheduleExactAlarms)
+        if (isDeviceOwner && (!uiState.diagnostics.isIgnoringBatteryOptimizations || !uiState.diagnostics.canScheduleExactAlarms)) {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier.padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(Icons.Rounded.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                    Text(
+                        text = "Finish One UI battery & exact alarm setup in Settings.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
             }
         }
     }
@@ -308,7 +330,7 @@ fun ControlScreen(
             title = { Text("Engage Kill Switch?") },
             text = {
                 Text(
-                    "All internet access will be blocked for ${DelayClassifier.formatMinutes(effectiveDurationMinutes)}.\n\n" +
+                    "Internet will be locked for ${DelayClassifier.formatMinutes(effectiveDurationMinutes)}.\n\n" +
                         "There is NO early unlock, even if you reboot or change the system clock."
                 )
             },
@@ -316,7 +338,7 @@ fun ControlScreen(
                 Button(
                     onClick = {
                         showConfirmKillSwitch = false
-                        onEngageKillSwitch(effectiveDurationMinutes)
+                        onEngageKillSwitch(effectiveDurationMinutes, allowEssentialApps)
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
                 ) {
@@ -383,32 +405,6 @@ private fun DeviceOwnerSetupCard(
                 Spacer(Modifier.width(6.dp))
                 Text("Re-check Device Owner Status")
             }
-        }
-    }
-}
-
-@Composable
-private fun ReadinessRow(label: String, ok: Boolean) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Text(text = label, style = MaterialTheme.typography.bodyMedium)
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Icon(
-                imageVector = if (ok) Icons.Rounded.CheckCircle else Icons.Rounded.Warning,
-                contentDescription = null,
-                tint = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
-            )
-            Text(
-                text = if (ok) "Ready" else "Action needed",
-                style = MaterialTheme.typography.labelMedium,
-                color = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
-            )
         }
     }
 }

@@ -134,17 +134,12 @@ Key Android 10–15 (`minSdk 29`, `compileSdk 35`) API constraints implemented i
 
 ### Build APK & Run Android JVM Tests
 ```powershell
-$env:JAVA_HOME = 'C:\Program Files\Eclipse Adoptium\jdk-17.0.21.10002-hotspot'
-$env:ANDROID_HOME = 'C:\Android'
-$env:Path = 'C:\Program Files\Eclipse Adoptium\jdk-17.0.21.10002-hotspot\bin;C:\Gradle\gradle-8.9\bin;' + $env:Path
-Set-Location 'C:\Users\magot\AndroidProjects\netlock'
-gradle assembleDebug testDebugUnitTest --no-daemon
+.\gradlew.bat assembleDebug assembleRelease testDebugUnitTest --no-daemon
 ```
-- Output APK: `app/build/outputs/apk/debug/app-debug.apk`
-- Test suites:
-  - `PolicyEvaluatorTest` (7 tests: same-day/overnight/24h schedules, monotonic tamper resistance, reboot re-anchoring, matured pending changes, `nextTransitionEpochMs`)
-  - `DelayClassifierTest` (6 tests: delay direction, kill switch extend-only, schedule add/delete/toggle/edit superset, hardening/DNS, cancellation, release rejection)
-  - `SyncMergeEngineTest` (3 tests: payload isolation of Kill Switch & local items, immediate tightening vs local-clock delay-gated loosening + dedup, pending intent sync/cancellation & scope downgrade delay)
+- Debug APK (`testOnly="true"`, `1m` default/min delay): `app/build/outputs/apk/debug/app-debug.apk`
+- Release APK (`testOnly="false"`, `60m` default / `15m` min delay, R8 minified): `app/build/outputs/apk/release/app-release.apk` (or `app-release-unsigned.apk` when `keystore.properties` is absent).
+- To produce a signed release APK, create a gitignored `keystore.properties` in the project root with `storeFile`, `storePassword`, `keyAlias`, and `keyPassword`.
+- Test suites (`testDebugUnitTest`): `PolicyEvaluatorTest` (8 tests), `DelayClassifierTest` (8 tests), `SyncMergeEngineTest` (4 tests).
 
 ### Run Sync Server Tests & Local Server
 ```powershell

@@ -30,7 +30,8 @@ object DelayClassifier {
         durationMs: Long,
         isExtension: Boolean,
         clock: ClockSnapshot,
-        reason: String = "Kill Switch"
+        reason: String = "Kill Switch",
+        allowEssentialApps: Boolean = false
     ): MutationOutcome {
         if (durationMs < MIN_KILL_SWITCH_MS) {
             return MutationOutcome.Rejected("Kill switch duration must be at least 1 minute.")
@@ -44,7 +45,8 @@ object DelayClassifier {
                 durationMs = durationMs,
                 startedAtElapsedMs = clock.elapsedMs,
                 bootCount = clock.bootCount,
-                reason = reason
+                reason = reason,
+                allowEssentialApps = allowEssentialApps
             )
             return MutationOutcome.AppliedImmediately(
                 policy = policy.copy(killSwitch = state),
@@ -337,6 +339,52 @@ object DelayClassifier {
         )
     }
 
+    fun requestAllowedInternetAppsChange(
+        policy: NetLockPolicy,
+        updatedPackages: Set<String>,
+        clock: ClockSnapshot
+    ): MutationOutcome {
+        val current = policy.allowedInternetPackages
+        if (updatedPackages == current) {
+            return MutationOutcome.AppliedImmediately(policy, "Essential internet apps unchanged.")
+        }
+
+        val added = updatedPackages - current
+        if (added.isEmpty() || policy.delayMinutes == 0) {
+            return MutationOutcome.AppliedImmediately(
+                policy = policy.copy(
+                    allowedInternetPackages = updatedPackages,
+                    allowedInternetAppsUpdatedAtEpochMs = clock.epochMs
+                ),
+                message = if (added.isEmpty()) {
+                    "Removed ${current.size - updatedPackages.size} essential app(s)."
+                } else {
+                    "Essential internet apps updated (${updatedPackages.size} allowed)."
+                }
+            )
+        }
+
+        // Apply any removals immediately (tightening), queue additions behind delay (loosening)
+        val tightenedNow = current.intersect(updatedPackages)
+        val basePolicy = if (tightenedNow != current) {
+            policy.copy(
+                allowedInternetPackages = tightenedNow,
+                allowedInternetAppsUpdatedAtEpochMs = clock.epochMs
+            )
+        } else {
+            policy
+        }
+
+        return queueChange(
+            policy = basePolicy,
+            summary = "Allow ${added.size} new essential internet app(s)",
+            action = PendingChangeAction.LoosenAllowedInternetApps(updatedPackages),
+            clock = clock,
+            scope = policy.allowedInternetAppsScope,
+            dedupKey = "loosen_allowed_internet_apps"
+        )
+    }
+
     fun requestScopeChange(
         policy: NetLockPolicy,
         setting: ScopedSetting,
@@ -347,6 +395,7 @@ object DelayClassifier {
             ScopedSetting.DELAY -> policy.delayScope
             ScopedSetting.HARDENING -> policy.hardeningScope
             ScopedSetting.PRIVATE_DNS -> policy.privateDnsScope
+            ScopedSetting.ALLOWED_INTERNET_APPS -> policy.allowedInternetAppsScope
         }
         if (currentScope == newScope) {
             return MutationOutcome.AppliedImmediately(policy, "Scope unchanged.")
@@ -365,6 +414,10 @@ object DelayClassifier {
                 ScopedSetting.PRIVATE_DNS -> policy.copy(
                     privateDnsScope = newScope,
                     privateDnsUpdatedAtEpochMs = clock.epochMs
+                )
+                ScopedSetting.ALLOWED_INTERNET_APPS -> policy.copy(
+                    allowedInternetAppsScope = newScope,
+                    allowedInternetAppsUpdatedAtEpochMs = clock.epochMs
                 )
             }
             return MutationOutcome.AppliedImmediately(
@@ -528,6 +581,7 @@ object DelayClassifier {
         ScopedSetting.DELAY -> "Loosening delay"
         ScopedSetting.HARDENING -> "Device Owner hardening"
         ScopedSetting.PRIVATE_DNS -> "Private DNS policy"
+        ScopedSetting.ALLOWED_INTERNET_APPS -> "Essential internet apps"
     }
 
     private fun describeScope(scope: PolicyScope): String = when (scope) {

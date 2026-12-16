@@ -194,4 +194,32 @@ class DelayClassifierTest {
         assertFalse(defaultPolicy.hardening.blockDebugging)
         assertFalse(defaultPolicy.hardening.blockFactoryReset)
     }
+
+    @Test
+    fun `removing essential internet apps is immediate while adding queues behind delay`() {
+        val initial = NetLockPolicy(
+            delayMinutes = 30,
+            allowedInternetPackages = setOf("com.maps", "com.banking")
+        )
+
+        // Removing com.banking -> immediate tightening
+        val removeRes = DelayClassifier.requestAllowedInternetAppsChange(
+            initial,
+            setOf("com.maps"),
+            clock
+        )
+        assertTrue(removeRes is MutationOutcome.AppliedImmediately)
+        assertEquals(setOf("com.maps"), (removeRes as MutationOutcome.AppliedImmediately).policy.allowedInternetPackages)
+
+        // Adding com.signal while removing com.banking -> removal immediate, addition queued
+        val mixedRes = DelayClassifier.requestAllowedInternetAppsChange(
+            initial,
+            setOf("com.maps", "com.signal"),
+            clock
+        )
+        assertTrue(mixedRes is MutationOutcome.QueuedWithDelay)
+        val queued = mixedRes as MutationOutcome.QueuedWithDelay
+        assertEquals(setOf("com.maps"), queued.policy.allowedInternetPackages)
+        assertEquals(1, queued.policy.pendingChanges.size)
+    }
 }

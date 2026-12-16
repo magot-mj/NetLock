@@ -22,7 +22,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Sync
@@ -57,7 +59,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.netlock.app.BuildConfig
 import com.netlock.app.domain.DelayClassifier
 import com.netlock.app.model.HardeningConfig
 import com.netlock.app.model.PolicyScope
@@ -72,6 +76,7 @@ fun SettingsScreen(
     uiState: NetLockUiState,
     onUpdateHardening: (HardeningConfig) -> Unit,
     onUpdatePrivateDns: (PrivateDnsConfig) -> Unit,
+    onUpdateAllowedInternetApps: (Set<String>) -> Unit,
     onChangeSettingScope: (ScopedSetting, PolicyScope) -> Unit,
     onUpdateSyncConfig: (Boolean, String, String, String) -> Unit,
     onTestSyncConnection: (String, String) -> Unit,
@@ -93,7 +98,11 @@ fun SettingsScreen(
     var syncDeviceName by remember(savedSync.deviceName) {
         mutableStateOf(savedSync.deviceName.ifBlank { Build.MODEL.orEmpty() })
     }
+    var editingSync by remember(savedSync.enabled, savedSync.serverUrl) {
+        mutableStateOf(!(savedSync.enabled && savedSync.serverUrl.isNotBlank()))
+    }
     var showToken by remember { mutableStateOf(false) }
+    var showEssentialAppsPicker by remember { mutableStateOf(false) }
     var showReleaseDialog by remember { mutableStateOf(false) }
 
     val notificationLauncher = rememberLauncherForActivityResult(
@@ -133,81 +142,133 @@ fun SettingsScreen(
                     }
                     Switch(
                         checked = syncEnabled,
-                        onCheckedChange = { syncEnabled = it }
+                        onCheckedChange = {
+                            syncEnabled = it
+                            if (!it && savedSync.enabled) {
+                                onUpdateSyncConfig(false, syncUrl, syncToken, syncDeviceName)
+                            }
+                        }
                     )
                 }
 
                 Text(
-                    text = "Syncs items marked 'All Devices' over your Tailscale network. Kill Switch always stays local to each phone.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                OutlinedTextField(
-                    value = syncUrl,
-                    onValueChange = { syncUrl = it },
-                    label = { Text("Server URL (e.g. http://100.88.65.106:8765)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                OutlinedTextField(
-                    value = syncToken,
-                    onValueChange = { syncToken = it },
-                    label = { Text("Bearer Token") },
-                    singleLine = true,
-                    visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = {
-                        IconButton(onClick = { showToken = !showToken }) {
-                            Icon(
-                                imageVector = if (showToken) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                contentDescription = if (showToken) "Hide token" else "Show token"
-                            )
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                OutlinedTextField(
-                    value = syncDeviceName,
-                    onValueChange = { syncDeviceName = it },
-                    label = { Text("Device Name (e.g. Galaxy S23)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                Text(
-                    text = "Status: ${savedSync.lastSyncStatus}",
+                    text = "${savedSync.lastSyncStatus} • ${savedSync.deviceName.ifBlank { Build.MODEL.orEmpty() }}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary
                 )
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Button(
-                        onClick = {
-                            onUpdateSyncConfig(syncEnabled, syncUrl, syncToken, syncDeviceName)
+                if (!editingSync && savedSync.enabled && savedSync.serverUrl.isNotBlank()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = onSyncNow,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Sync Now")
+                        }
+                        OutlinedButton(
+                            onClick = { editingSync = true },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Rounded.Edit, contentDescription = null)
+                            Spacer(Modifier.width(4.dp))
+                            Text("Edit")
+                        }
+                    }
+                } else {
+                    OutlinedTextField(
+                        value = syncUrl,
+                        onValueChange = { syncUrl = it },
+                        label = { Text("Server URL (e.g. http://100.106.217.111:8765)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    OutlinedTextField(
+                        value = syncToken,
+                        onValueChange = { syncToken = it },
+                        label = { Text("Bearer Token") },
+                        singleLine = true,
+                        visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showToken = !showToken }) {
+                                Icon(
+                                    imageVector = if (showToken) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = if (showToken) "Hide token" else "Show token"
+                                )
+                            }
                         },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    OutlinedTextField(
+                        value = syncDeviceName,
+                        onValueChange = { syncDeviceName = it },
+                        label = { Text("Device Name (e.g. Galaxy S23)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text("Save")
+                        Button(
+                            onClick = {
+                                onUpdateSyncConfig(syncEnabled, syncUrl, syncToken, syncDeviceName)
+                                if (syncEnabled && syncUrl.isNotBlank()) editingSync = false
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Save")
+                        }
+                        OutlinedButton(
+                            onClick = { onTestSyncConnection(syncUrl, syncToken) },
+                            enabled = syncUrl.isNotBlank(),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Test")
+                        }
+                        if (savedSync.enabled && savedSync.serverUrl.isNotBlank()) {
+                            OutlinedButton(
+                                onClick = onSyncNow,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Sync")
+                            }
+                        }
                     }
-                    OutlinedButton(
-                        onClick = { onTestSyncConnection(syncUrl, syncToken) },
-                        enabled = syncUrl.isNotBlank(),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("Test")
-                    }
-                    OutlinedButton(
-                        onClick = onSyncNow,
-                        enabled = savedSync.enabled && savedSync.serverUrl.isNotBlank(),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("Sync Now")
-                    }
+                }
+            }
+        }
+
+        // Essential Internet Apps Card
+        ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Essential Internet Apps",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "${uiState.policy.allowedInternetPackages.size} app(s) allowed during internet blackouts. Removing applies immediately; adding waits for delay.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                ScopeSelectorRow(
+                    currentScope = uiState.policy.allowedInternetAppsScope,
+                    onSelectScope = { onChangeSettingScope(ScopedSetting.ALLOWED_INTERNET_APPS, it) }
+                )
+                OutlinedButton(
+                    onClick = { showEssentialAppsPicker = true },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Select Essential Apps (${uiState.policy.allowedInternetPackages.size})")
                 }
             }
         }
@@ -360,7 +421,11 @@ fun SettingsScreen(
             }
         }
 
-        // Samsung One UI Health & Battery Card
+        // Samsung One UI Health & Battery Card (collapsed when all ready)
+        val allOneUiReady = uiState.diagnostics.isIgnoringBatteryOptimizations &&
+            uiState.diagnostics.canScheduleExactAlarms &&
+            uiState.diagnostics.hasNotificationPermission
+
         ElevatedCard(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier.padding(16.dp),
@@ -372,58 +437,82 @@ fun SettingsScreen(
                     fontWeight = FontWeight.Bold
                 )
 
-                DiagnosticActionRow(
-                    icon = Icons.Rounded.BatteryChargingFull,
-                    title = "Unrestricted Battery Usage",
-                    status = if (uiState.diagnostics.isIgnoringBatteryOptimizations) "Unrestricted" else "Restricted",
-                    ok = uiState.diagnostics.isIgnoringBatteryOptimizations,
-                    buttonLabel = "Configure",
-                    onClick = {
-                        val intent = Intent(
-                            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                            Uri.parse("package:${context.packageName}")
+                if (allOneUiReady) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
                         )
-                        runCatching { context.startActivity(intent) }.onFailure {
-                            context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-                        }
+                        Text(
+                            text = "One UI checks ready (Battery, Exact Alarms, Notifications)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
                     }
-                )
-
-                DiagnosticActionRow(
-                    icon = Icons.Rounded.Alarm,
-                    title = "Exact Schedule Alarms",
-                    status = if (uiState.diagnostics.canScheduleExactAlarms) "Allowed" else "Needed",
-                    ok = uiState.diagnostics.canScheduleExactAlarms,
-                    buttonLabel = "Allow",
-                    onClick = {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            val intent = Intent(
-                                Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
-                                Uri.parse("package:${context.packageName}")
-                            )
-                            runCatching { context.startActivity(intent) }
-                        }
+                } else {
+                    if (!uiState.diagnostics.isIgnoringBatteryOptimizations) {
+                        DiagnosticActionRow(
+                            icon = Icons.Rounded.BatteryChargingFull,
+                            title = "Unrestricted Battery Usage",
+                            status = "Restricted",
+                            ok = false,
+                            buttonLabel = "Configure",
+                            onClick = {
+                                val intent = Intent(
+                                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                    Uri.parse("package:${context.packageName}")
+                                )
+                                runCatching { context.startActivity(intent) }.onFailure {
+                                    context.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+                                }
+                            }
+                        )
                     }
-                )
 
-                DiagnosticActionRow(
-                    icon = Icons.Rounded.Notifications,
-                    title = "VPN Status Notification",
-                    status = if (uiState.diagnostics.hasNotificationPermission) "Granted" else "Needed",
-                    ok = uiState.diagnostics.hasNotificationPermission,
-                    buttonLabel = "Grant",
-                    onClick = {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        }
+                    if (!uiState.diagnostics.canScheduleExactAlarms) {
+                        DiagnosticActionRow(
+                            icon = Icons.Rounded.Alarm,
+                            title = "Exact Schedule Alarms",
+                            status = "Needed",
+                            ok = false,
+                            buttonLabel = "Allow",
+                            onClick = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                    val intent = Intent(
+                                        Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                                        Uri.parse("package:${context.packageName}")
+                                    )
+                                    runCatching { context.startActivity(intent) }
+                                }
+                            }
+                        )
                     }
-                )
 
-                Text(
-                    text = "One UI Tip: Also open Settings → Device Care → Battery → Background usage limits → Never auto sleeping apps, and add NetLock.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                    if (!uiState.diagnostics.hasNotificationPermission) {
+                        DiagnosticActionRow(
+                            icon = Icons.Rounded.Notifications,
+                            title = "VPN Status Notification",
+                            status = "Needed",
+                            ok = false,
+                            buttonLabel = "Grant",
+                            onClick = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                            }
+                        )
+                    }
+
+                    Text(
+                        text = "Tip: Also add NetLock to Settings → Device Care → Battery → Background usage limits → Never auto sleeping apps.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
 
@@ -457,6 +546,26 @@ fun SettingsScreen(
                 }
             }
         }
+        Text(
+            text = "NetLock v${BuildConfig.VERSION_NAME} • ${if (BuildConfig.DEBUG) "DEBUG (testOnly)" else "RELEASE"}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+
+    if (showEssentialAppsPicker) {
+        AppPickerDialog(
+            apps = uiState.installedApps,
+            selected = uiState.policy.allowedInternetPackages,
+            title = "Essential Internet Apps",
+            onDismiss = { showEssentialAppsPicker = false },
+            onConfirm = {
+                showEssentialAppsPicker = false
+                onUpdateAllowedInternetApps(it)
+            }
+        )
     }
 
     if (showReleaseDialog) {

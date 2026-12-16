@@ -104,7 +104,11 @@ Upgrades preserve your Device Owner status, local schedules, active timers, and 
 ### Settings Tab
 - **Tailscale Sync**:
   - Toggle sync on/off, set your sync server URL (e.g., `http://100.106.217.111:8765`), paste the Bearer token, and give the device a friendly name (e.g., `Galaxy S23`).
-  - Tap **Save**, **Test** (`/health` check), or **Sync Now**.
+  - Once configured, the form collapses into a compact summary with **Sync Now** and **Edit** buttons.
+- **Essential Internet Apps**:
+  - Exclude specific apps (e.g., Maps, Transit, Banking) from whole-internet blackouts. Removing an app applies immediately; adding an app waits for your delay.
+  - Scope selector (`This Device` / `All Devices`).
+  - On the **Control** tab, a Kill Switch stays strictly total-blackout by default unless you enable the **Allow essential app(s)** toggle before engaging.
 - **Device Owner Anti-Bypass Hardening**:
   - Scope selector (`This Device` / `All Devices`).
   - **Lock VPN Settings**: Keep **off** if you use Tailscale between blackouts (NetLock automatically locks VPN settings during Kill Switch and whole-internet blackouts anyway).

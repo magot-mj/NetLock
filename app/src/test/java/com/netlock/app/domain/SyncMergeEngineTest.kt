@@ -208,4 +208,32 @@ class SyncMergeEngineTest {
         )
         assertTrue(scopeChange is MutationOutcome.QueuedWithDelay)
     }
+
+    @Test
+    fun `syncing allowedInternetPackages applies remote removals immediately and queues additions`() {
+        val local = NetLockPolicy(
+            delayMinutes = 30,
+            allowedInternetPackages = setOf("com.maps", "com.banking"),
+            allowedInternetAppsScope = PolicyScope.ALL_DEVICES,
+            allowedInternetAppsUpdatedAtEpochMs = 1_900_000_000_000L
+        )
+
+        val remote = SyncedPolicyBundle(
+            revision = 4,
+            allowedInternetPackages = setOf("com.maps", "com.signal"),
+            allowedInternetAppsUpdatedAtEpochMs = 1_999_000_000_000L
+        )
+
+        val res = SyncMergeEngine.mergeRemote(local, remote, clock)
+        assertEquals(setOf("com.maps"), res.mergedPolicy.allowedInternetPackages)
+        assertEquals(1, res.immediateChanges)
+        assertEquals(1, res.queuedChanges)
+        assertEquals(1, res.mergedPolicy.pendingChanges.size)
+        val action = res.mergedPolicy.pendingChanges.first().action
+        assertTrue(action is PendingChangeAction.LoosenAllowedInternetApps)
+        assertEquals(
+            setOf("com.maps", "com.signal"),
+            (action as PendingChangeAction.LoosenAllowedInternetApps).updatedPackages
+        )
+    }
 }

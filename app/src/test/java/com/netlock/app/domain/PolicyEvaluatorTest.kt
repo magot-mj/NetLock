@@ -236,4 +236,52 @@ class PolicyEvaluatorTest {
         assertEquals(ksEndEpoch, result.nextTransitionEpochMs)
         assertTrue(scheduleStartEpoch > ksEndEpoch)
     }
+
+    @Test
+    fun `strict kill switch overrides allowedInternetPackages while allowEssentialApps passes them through`() {
+        val nowZdt = zdt(2026, 12, 14, 22, 30)
+        val nowEpoch = nowZdt.toInstant().toEpochMilli()
+        val clock = ClockSnapshot(nowEpoch, 100_000L, 1, utc)
+        val essential = setOf("com.maps", "com.transit")
+
+        // Schedule active -> essential apps allowed
+        val schedOnlyPolicy = NetLockPolicy(
+            allowedInternetPackages = essential,
+            schedules = listOf(
+                BlackoutSchedule(
+                    id = "night",
+                    name = "Night",
+                    enabled = true,
+                    daysOfWeek = setOf(1),
+                    startMinuteOfDay = 22 * 60,
+                    endMinuteOfDay = 23 * 60,
+                    blockAllInternet = true
+                )
+            )
+        )
+        val schedEval = PolicyEvaluator.evaluate(schedOnlyPolicy, clock)
+        assertEquals(essential, schedEval.effectiveAllowedInternetPackages)
+
+        // Strict Kill Switch active alongside schedule -> overrides to emptySet()
+        val strictKsPolicy = schedOnlyPolicy.copy(
+            killSwitch = KillSwitchState(
+                startedAtEpochMs = nowEpoch,
+                endsAtEpochMs = nowEpoch + 600_000L,
+                durationMs = 600_000L,
+                startedAtElapsedMs = 100_000L,
+                bootCount = 1,
+                allowEssentialApps = false
+            )
+        )
+        val strictEval = PolicyEvaluator.evaluate(strictKsPolicy, clock)
+        assertEquals(emptySet<String>(), strictEval.effectiveAllowedInternetPackages)
+        assertEquals(nowEpoch + 600_000L, strictEval.internetBlockEndsAtEpochMs)
+
+        // Kill Switch with allowEssentialApps = true -> keeps essential apps
+        val essentialKsPolicy = strictKsPolicy.copy(
+            killSwitch = strictKsPolicy.killSwitch!!.copy(allowEssentialApps = true)
+        )
+        val essentialKsEval = PolicyEvaluator.evaluate(essentialKsPolicy, clock)
+        assertEquals(essential, essentialKsEval.effectiveAllowedInternetPackages)
+    }
 }

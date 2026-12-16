@@ -148,6 +148,7 @@ private fun NetLockRoot(viewModel: NetLockViewModel) {
                 uiState = uiState,
                 onUpdateHardening = viewModel::updateHardening,
                 onUpdatePrivateDns = viewModel::updatePrivateDns,
+                onUpdateAllowedInternetApps = viewModel::updateAllowedInternetApps,
                 onChangeSettingScope = viewModel::changeSettingScope,
                 onUpdateSyncConfig = viewModel::updateSyncConfig,
                 onTestSyncConnection = viewModel::testSyncConnection,

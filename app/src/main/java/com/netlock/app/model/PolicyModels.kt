@@ -18,7 +18,8 @@ enum class PolicyScope {
 enum class ScopedSetting {
     DELAY,
     HARDENING,
-    PRIVATE_DNS
+    PRIVATE_DNS,
+    ALLOWED_INTERNET_APPS
 }
 
 @Serializable
@@ -46,6 +47,9 @@ data class NetLockPolicy(
     val privateDns: PrivateDnsConfig = PrivateDnsConfig(),
     val privateDnsScope: PolicyScope = PolicyScope.LOCAL,
     val privateDnsUpdatedAtEpochMs: Long = 0L,
+    val allowedInternetPackages: Set<String> = emptySet(),
+    val allowedInternetAppsScope: PolicyScope = PolicyScope.LOCAL,
+    val allowedInternetAppsUpdatedAtEpochMs: Long = 0L,
     val pendingChanges: List<PendingChange> = emptyList(),
     val deletedSyncedScheduleIds: Map<String, Long> = emptyMap(),
     val cancelledSyncedPendingIds: Map<String, Long> = emptyMap(),
@@ -61,7 +65,8 @@ data class KillSwitchState(
     val durationMs: Long,
     val startedAtElapsedMs: Long,
     val bootCount: Int,
-    val reason: String = "Kill Switch"
+    val reason: String = "Kill Switch",
+    val allowEssentialApps: Boolean = false
 )
 
 @Serializable
@@ -143,6 +148,10 @@ sealed interface PendingChangeAction {
     data class LoosenPrivateDns(val updatedPrivateDns: PrivateDnsConfig) : PendingChangeAction
 
     @Serializable
+    @SerialName("loosen_allowed_internet_apps")
+    data class LoosenAllowedInternetApps(val updatedPackages: Set<String>) : PendingChangeAction
+
+    @Serializable
     @SerialName("loosen_policy_scope")
     data class LoosenPolicyScope(
         val setting: ScopedSetting,
@@ -169,5 +178,7 @@ data class EvaluationResult(
     val activeScheduleIds: Set<String>,
     val blockAllInternet: Boolean,
     val desiredSuspendedPackages: Set<String>,
+    val effectiveAllowedInternetPackages: Set<String>,
+    val internetBlockEndsAtEpochMs: Long?,
     val nextTransitionEpochMs: Long?
 )

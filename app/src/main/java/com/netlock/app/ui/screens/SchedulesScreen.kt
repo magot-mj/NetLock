@@ -1,5 +1,6 @@
 package com.netlock.app.ui.screens
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -47,8 +49,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.graphics.drawable.toBitmap
 import com.netlock.app.domain.DelayClassifier
 import com.netlock.app.model.BlackoutSchedule
 import com.netlock.app.model.PolicyScope
@@ -466,12 +471,14 @@ private fun TimeStepperRow(
 }
 
 @Composable
-private fun AppPickerDialog(
+fun AppPickerDialog(
     apps: List<InstalledAppItem>,
     selected: Set<String>,
+    title: String = "Select Apps to Suspend",
     onDismiss: () -> Unit,
     onConfirm: (Set<String>) -> Unit
 ) {
+    val context = LocalContext.current
     var query by remember { mutableStateOf("") }
     var working by remember { mutableStateOf(selected) }
 
@@ -487,7 +494,7 @@ private fun AppPickerDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Select Apps to Suspend") },
+        title = { Text(title) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
@@ -506,6 +513,13 @@ private fun AppPickerDialog(
                 ) {
                     items(filtered, key = { it.packageName }) { app ->
                         val checked = app.packageName in working
+                        val iconBitmap = remember(app.packageName) {
+                            runCatching {
+                                context.packageManager.getApplicationIcon(app.packageName)
+                                    .toBitmap(width = 72, height = 72)
+                                    .asImageBitmap()
+                            }.getOrNull()
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -521,6 +535,16 @@ private fun AppPickerDialog(
                                     working = if (isChecked) working + app.packageName else working - app.packageName
                                 }
                             )
+                            if (iconBitmap != null) {
+                                Image(
+                                    bitmap = iconBitmap,
+                                    contentDescription = null,
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .padding(end = 4.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                            }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(app.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                                 Text(

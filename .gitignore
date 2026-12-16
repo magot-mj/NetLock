@@ -17,6 +17,7 @@ Thumbs.db
 # Signing secrets
 *.jks
 *.keystore
+keystore.properties
 
 # Sync server runtime state & Python bytecode
 sync-server/data/
