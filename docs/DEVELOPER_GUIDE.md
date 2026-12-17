@@ -8,7 +8,7 @@ Technical reference for building, testing, debugging, and extending **NetLock** 
 
 ### Toolchain & Dependencies ([gradle/libs.versions.toml](file:///C:/Users/magot/AndroidProjects/netlock/gradle/libs.versions.toml), [app/build.gradle.kts](file:///C:/Users/magot/AndroidProjects/netlock/app/build.gradle.kts))
 - **Android SDK**: `compileSdk = 35`, `targetSdk = 35`, `minSdk = 29` (Android 10 / One UI 2+)
-- **JVM / Kotlin / AGP / Gradle**: Java 17, Kotlin `2.0.21`, Android Gradle Plugin `8.7.3`, Gradle `8.9`
+- **JVM / Kotlin / AGP / Gradle**: JVM bytecode target 17 (host OpenJDK 25), Kotlin `2.2.10`, Android Gradle Plugin `9.5.3`, Gradle `9.6.0`
 - **UI**: Jetpack Compose (BOM `2024.11.00`), Material 3, `material-icons-extended`
 - **Background & Serialization**: `androidx.work:work-runtime-ktx` (`2.10.0`), `kotlinx-serialization-json` (`1.7.3`), `kotlinx-coroutines-android` (`1.9.0`)
 - **Testing**: JUnit `4.13.2` (JVM unit tests) + Python 3 `unittest` (sync server)

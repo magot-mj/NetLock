@@ -21,10 +21,11 @@ All items below can be added as clean in-place updates (`adb install -r app-rele
 7. **Named App Groups / Presets** *(planned)* — Reusable bundles (e.g. `Socials`, `Browsers`, `Deep Work`) selectable from both Control (immediate) and Schedules.
 8. **Optional Extras** *(planned, opt-in)* — Hotspot/Tethering lock (`DISALLOW_CONFIG_TETHERING`) and Do Not Disturb / Status Bar hide (`setStatusBarDisabled`).
 
-### 3. Scoped Sync Device Groups *(planned)*
-- **Isolated Group Namespaces (`groups[groupId]` in `sync_state.json`)**: Devices join a named group (e.g. `phones`, `tablets`, `study-devices`). Each group maintains its own schedules, delay, hardening, Private DNS, essential apps, and `knownDevices`—strictly isolated so devices outside a group cannot see or pull that group's state or membership.
-- **Anti-Bypass Membership Rules**: Joining a group or adding a device to a group applies immediately (tightening), while leaving a group or switching to a looser group is delay-gated (`delayMinutes`).
-- **Backwards-Compatible Scope**: Existing `This Device` (`LOCAL`) and `All Devices` (`default` / global group) continue working seamlessly alongside per-group sync.
+### 3. Scoped Sync Device Groups & Server-Authoritative Master *(design finalized in [SERVER_DESIGN.md](SERVER_DESIGN.md))*
+- **Server-Authoritative Group Master (Go, Zero-Dependency)**: Replace bidirectional multi-master sync with a single Go binary (`netlock/server/`, `netlock serve` + `netlock ctl`) storing state in `~/.local/share/netlock` (`state.json` + `audit.jsonl`, Kotlin+Ktor-compatible schema). Server owns all group policies and device-to-group assignments; phones pull their assigned group read-only and compute `effective = stricter(group, local)`.
+- **Isolated Group Namespaces + `default` (`groups[groupId]`)**: Built-in non-deletable `default` group for new/unassigned devices and legacy `/v1/sync` bridges; custom groups (e.g. `phones`, `tablets`, `study-devices`) are strictly isolated (no inheritance), with optional `--clone-from <group>` on creation and deletion blocked while devices remain assigned.
+- **Dual-Layer Anti-Bypass Enforcement**: Server enforces tightening-immediate / loosening-delayed (strict FIFO pending queue + Active-Schedule Lock-In in group timezone + delay-gated loosening group moves in the old group's queue), while phones also enforce their own local monotonic delay timers on pull.
+- **Dual-Listener Auth & Legacy Bridge**: Listens on `127.0.0.1:8765` (trusted SSH CLI) and Tailscale IP (`100.106.217.111:8765`, Admin Bearer token for remote admin; Tailnet read-only for devices). Transitional `/v1/sync` serves `groups["default"]` and ignores incoming phone policy writes.
 
 ### 4. Usability & Defaults Polish *(planned)*
 - **Default `Lock VPN settings` (`lockVpn`) to Off**: Change `HardeningConfig.lockVpn` default from `true` to `false` on fresh installs so Tailscale can connect/toggle freely between blackouts without waiting out the release delay (NetLock still enforces always-on VPN lockdown automatically during active blackouts).
