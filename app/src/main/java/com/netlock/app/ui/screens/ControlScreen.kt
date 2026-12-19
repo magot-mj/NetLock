@@ -207,7 +207,7 @@ fun ControlScreen(
                     )
 
                     Text(
-                        text = if (ks?.allowEssentialApps == true && uiState.policy.allowedInternetPackages.isNotEmpty()) {
+                        text = if (ks?.allowEssentialApps == true && uiState.policy.allowedPackages.isNotEmpty()) {
                             "Essential apps allowed"
                         } else {
                             "No early unlock"
@@ -255,14 +255,14 @@ fun ControlScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    if (uiState.policy.allowedInternetPackages.isNotEmpty()) {
+                    if (uiState.policy.allowedPackages.isNotEmpty()) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = "Allow ${uiState.policy.allowedInternetPackages.size} essential app(s)",
+                                text = "Allow ${uiState.policy.allowedPackages.size} essential app(s)",
                                 style = MaterialTheme.typography.bodyMedium
                             )
                             Switch(

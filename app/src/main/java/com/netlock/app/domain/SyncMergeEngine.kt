@@ -1,14 +1,14 @@
 package com.netlock.app.domain
 
-import com.netlock.app.model.BlackoutSchedule
 import com.netlock.app.model.ClockSnapshot
-import com.netlock.app.model.HardeningConfig
+import com.netlock.app.model.DnsConfig
+import com.netlock.app.model.DnsMode
+import com.netlock.app.model.Hardening
 import com.netlock.app.model.NetLockPolicy
+import com.netlock.app.model.PendingAction
 import com.netlock.app.model.PendingChange
-import com.netlock.app.model.PendingChangeAction
 import com.netlock.app.model.PolicyScope
-import com.netlock.app.model.PrivateDnsConfig
-import com.netlock.app.model.PrivateDnsMode
+import com.netlock.app.model.Schedule
 import com.netlock.app.model.SyncPushPayload
 import com.netlock.app.model.SyncedPendingIntent
 import com.netlock.app.model.SyncedPolicyBundle
@@ -29,14 +29,14 @@ object SyncMergeEngine {
         val syncedIntents = policy.pendingChanges
             .filter {
                 it.scope == PolicyScope.ALL_DEVICES &&
-                    it.action !is PendingChangeAction.ReleaseDeviceOwner &&
-                    it.action !is PendingChangeAction.LoosenPolicyScope
+                    it.action !is PendingAction.ReleaseDeviceOwner &&
+                    it.action !is PendingAction.LoosenPolicyScope
             }
             .map {
                 SyncedPendingIntent(
                     id = it.id,
                     summary = it.summary,
-                    createdAtEpochMs = it.createdAtEpochMs,
+                    createdAtMs = it.createdAtMs,
                     action = it.action
                 )
             }
@@ -51,9 +51,9 @@ object SyncMergeEngine {
             delayUpdatedAtEpochMs = if (policy.delayScope == PolicyScope.ALL_DEVICES) policy.delayUpdatedAtEpochMs else null,
             hardening = if (policy.hardeningScope == PolicyScope.ALL_DEVICES) policy.hardening else null,
             hardeningUpdatedAtEpochMs = if (policy.hardeningScope == PolicyScope.ALL_DEVICES) policy.hardeningUpdatedAtEpochMs else null,
-            privateDns = if (policy.privateDnsScope == PolicyScope.ALL_DEVICES) policy.privateDns else null,
+            dns = if (policy.privateDnsScope == PolicyScope.ALL_DEVICES) policy.dns else null,
             privateDnsUpdatedAtEpochMs = if (policy.privateDnsScope == PolicyScope.ALL_DEVICES) policy.privateDnsUpdatedAtEpochMs else null,
-            allowedInternetPackages = if (policy.allowedInternetAppsScope == PolicyScope.ALL_DEVICES) policy.allowedInternetPackages else null,
+            allowedPackages = if (policy.allowedInternetAppsScope == PolicyScope.ALL_DEVICES) policy.allowedPackages else null,
             allowedInternetAppsUpdatedAtEpochMs = if (policy.allowedInternetAppsScope == PolicyScope.ALL_DEVICES) policy.allowedInternetAppsUpdatedAtEpochMs else null,
             pendingIntents = syncedIntents,
             cancelledPendingIds = policy.cancelledSyncedPendingIds
@@ -103,7 +103,7 @@ object SyncMergeEngine {
         for (localSched in updatedSchedules) {
             if (localSched.scope != PolicyScope.ALL_DEVICES) continue
             val deletedAt = mergedDeletedSchedules[localSched.id] ?: continue
-            if (deletedAt >= localSched.updatedAtEpochMs) {
+            if (deletedAt >= localSched.updatedAtMs) {
                 if (!localSched.enabled || working.delayMinutes == 0) {
                     toRemoveImmediately += localSched.id
                     immediateChanges++
@@ -113,7 +113,7 @@ object SyncMergeEngine {
                             pendingList = pendingList,
                             id = null,
                             summary = "Synced: Delete schedule '${localSched.name}'",
-                            action = PendingChangeAction.DeleteSchedule(localSched.id),
+                            action = PendingAction.DeleteSchedule(localSched.id),
                             dedupKey = dedupKey,
                             delayMinutes = working.delayMinutes,
                             clock = clock
@@ -132,7 +132,7 @@ object SyncMergeEngine {
         for (rawRemoteSched in remote.schedules) {
             val remoteSched = rawRemoteSched.copy(scope = PolicyScope.ALL_DEVICES)
             val deletedAt = mergedDeletedSchedules[remoteSched.id]
-            if (deletedAt != null && deletedAt >= remoteSched.updatedAtEpochMs) {
+            if (deletedAt != null && deletedAt >= remoteSched.updatedAtMs) {
                 continue
             }
 
@@ -155,10 +155,10 @@ object SyncMergeEngine {
             val isTightening = DelayClassifier.isScheduleStrictSuperset(localSched, remoteSched)
             if (isTightening) {
                 updatedSchedules[localIndex] = remoteSched.copy(
-                    updatedAtEpochMs = maxOf(localSched.updatedAtEpochMs, remoteSched.updatedAtEpochMs)
+                    updatedAtMs = maxOf(localSched.updatedAtMs, remoteSched.updatedAtMs)
                 )
                 immediateChanges++
-            } else if (remoteSched.updatedAtEpochMs > localSched.updatedAtEpochMs) {
+            } else if (remoteSched.updatedAtMs > localSched.updatedAtMs) {
                 if (working.delayMinutes == 0) {
                     updatedSchedules[localIndex] = remoteSched
                     immediateChanges++
@@ -168,7 +168,7 @@ object SyncMergeEngine {
                             pendingList = pendingList,
                             id = null,
                             summary = "Synced: Loosen schedule '${remoteSched.name}'",
-                            action = PendingChangeAction.LoosenSchedule(remoteSched),
+                            action = PendingAction.LoosenSchedule(remoteSched),
                             dedupKey = dedupKey,
                             delayMinutes = working.delayMinutes,
                             clock = clock
@@ -198,7 +198,7 @@ object SyncMergeEngine {
                         pendingList = pendingList,
                         id = null,
                         summary = "Synced: Reduce delay to ${DelayClassifier.formatMinutes(remoteDelay)}",
-                        action = PendingChangeAction.DecreaseDelay(remoteDelay),
+                        action = PendingAction.DecreaseDelay(remoteDelay),
                         dedupKey = dedupKey,
                         delayMinutes = working.delayMinutes,
                         clock = clock
@@ -234,7 +234,7 @@ object SyncMergeEngine {
                             pendingList = pendingList,
                             id = null,
                             summary = "Synced: Loosen Device Owner hardening",
-                            action = PendingChangeAction.LoosenHardening(remoteHardening),
+                            action = PendingAction.LoosenHardening(remoteHardening),
                             dedupKey = "loosen_hardening",
                             delayMinutes = working.delayMinutes,
                             clock = clock
@@ -246,14 +246,14 @@ object SyncMergeEngine {
             }
         }
 
-        // 6. Merge privateDns if local privateDnsScope == ALL_DEVICES
-        val remoteDns = remote.privateDns
+        // 6. Merge dns if local privateDnsScope == ALL_DEVICES
+        val remoteDns = remote.dns
         if (working.privateDnsScope == PolicyScope.ALL_DEVICES && remoteDns != null) {
-            if (remoteDns != working.privateDns) {
-                val isTightening = isDnsTightening(working.privateDns, remoteDns)
+            if (remoteDns != working.dns) {
+                val isTightening = isDnsTightening(working.dns, remoteDns)
                 if (isTightening || working.delayMinutes == 0) {
                     working = working.copy(
-                        privateDns = remoteDns,
+                        dns = remoteDns,
                         privateDnsUpdatedAtEpochMs = maxOf(working.privateDnsUpdatedAtEpochMs, remote.privateDnsUpdatedAtEpochMs)
                     )
                     immediateChanges++
@@ -262,8 +262,8 @@ object SyncMergeEngine {
                             pendingList = pendingList,
                             id = null,
                             summary = "Synced: Change Private DNS policy",
-                            action = PendingChangeAction.LoosenPrivateDns(remoteDns),
-                            dedupKey = "loosen_private_dns",
+                            action = PendingAction.LoosenDns(remoteDns),
+                            dedupKey = "loosen_dns",
                             delayMinutes = working.delayMinutes,
                             clock = clock
                         )
@@ -274,25 +274,25 @@ object SyncMergeEngine {
             }
         }
 
-        // 6b. Merge allowedInternetPackages if local allowedInternetAppsScope == ALL_DEVICES
-        val remoteAllowed = remote.allowedInternetPackages
+        // 6b. Merge allowedPackages if local allowedInternetAppsScope == ALL_DEVICES
+        val remoteAllowed = remote.allowedPackages
         if (working.allowedInternetAppsScope == PolicyScope.ALL_DEVICES &&
             remoteAllowed != null &&
             remote.allowedInternetAppsUpdatedAtEpochMs > working.allowedInternetAppsUpdatedAtEpochMs
         ) {
-            val intersected = working.allowedInternetPackages.intersect(remoteAllowed)
-            if (intersected != working.allowedInternetPackages) {
+            val intersected = working.allowedPackages.intersect(remoteAllowed)
+            if (intersected != working.allowedPackages) {
                 working = working.copy(
-                    allowedInternetPackages = intersected,
+                    allowedPackages = intersected,
                     allowedInternetAppsUpdatedAtEpochMs = remote.allowedInternetAppsUpdatedAtEpochMs
                 )
                 immediateChanges++
             }
-            val added = remoteAllowed - working.allowedInternetPackages
+            val added = remoteAllowed - working.allowedPackages
             if (added.isNotEmpty()) {
                 if (working.delayMinutes == 0) {
                     working = working.copy(
-                        allowedInternetPackages = remoteAllowed,
+                        allowedPackages = remoteAllowed,
                         allowedInternetAppsUpdatedAtEpochMs = remote.allowedInternetAppsUpdatedAtEpochMs
                     )
                     immediateChanges++
@@ -301,8 +301,8 @@ object SyncMergeEngine {
                             pendingList = pendingList,
                             id = null,
                             summary = "Synced: Allow ${added.size} essential internet app(s)",
-                            action = PendingChangeAction.LoosenAllowedInternetApps(remoteAllowed),
-                            dedupKey = "loosen_allowed_internet_apps",
+                            action = PendingAction.LoosenAllowedApps(remoteAllowed),
+                            dedupKey = "loosen_allowed_apps",
                             delayMinutes = working.delayMinutes,
                             clock = clock
                         )
@@ -351,7 +351,7 @@ object SyncMergeEngine {
         pendingList: MutableList<PendingChange>,
         id: String?,
         summary: String,
-        action: PendingChangeAction,
+        action: PendingAction,
         dedupKey: String?,
         delayMinutes: Int,
         clock: ClockSnapshot
@@ -369,8 +369,8 @@ object SyncMergeEngine {
         val change = PendingChange(
             id = id ?: java.util.UUID.randomUUID().toString(),
             summary = summary,
-            createdAtEpochMs = clock.epochMs,
-            effectiveAtEpochMs = clock.epochMs + durationMs,
+            createdAtMs = clock.epochMs,
+            effectiveAtMs = clock.epochMs + durationMs,
             durationMs = durationMs,
             createdAtElapsedMs = clock.elapsedMs,
             bootCount = clock.bootCount,
@@ -386,49 +386,49 @@ object SyncMergeEngine {
         return true
     }
 
-    private fun intentAppliesLocally(policy: NetLockPolicy, action: PendingChangeAction): Boolean {
+    private fun intentAppliesLocally(policy: NetLockPolicy, action: PendingAction): Boolean {
         return when (action) {
-            is PendingChangeAction.DecreaseDelay ->
+            is PendingAction.DecreaseDelay ->
                 policy.delayScope == PolicyScope.ALL_DEVICES && action.newDelayMinutes < policy.delayMinutes
 
-            is PendingChangeAction.DeleteSchedule ->
+            is PendingAction.DeleteSchedule ->
                 policy.schedules.any { it.id == action.scheduleId && it.scope == PolicyScope.ALL_DEVICES }
 
-            is PendingChangeAction.DisableSchedule ->
+            is PendingAction.DisableSchedule ->
                 policy.schedules.any { it.id == action.scheduleId && it.scope == PolicyScope.ALL_DEVICES && it.enabled }
 
-            is PendingChangeAction.LoosenSchedule ->
+            is PendingAction.LoosenSchedule ->
                 policy.schedules.any { it.id == action.updatedSchedule.id && it.scope == PolicyScope.ALL_DEVICES }
 
-            is PendingChangeAction.LoosenHardening ->
+            is PendingAction.LoosenHardening ->
                 policy.hardeningScope == PolicyScope.ALL_DEVICES && action.updatedHardening != policy.hardening
 
-            is PendingChangeAction.LoosenPrivateDns ->
-                policy.privateDnsScope == PolicyScope.ALL_DEVICES && action.updatedPrivateDns != policy.privateDns
+            is PendingAction.LoosenDns ->
+                policy.privateDnsScope == PolicyScope.ALL_DEVICES && action.updatedDns != policy.dns
 
-            is PendingChangeAction.LoosenAllowedInternetApps ->
+            is PendingAction.LoosenAllowedApps ->
                 policy.allowedInternetAppsScope == PolicyScope.ALL_DEVICES &&
-                    action.updatedPackages != policy.allowedInternetPackages
+                    action.updatedPackages != policy.allowedPackages
 
-            is PendingChangeAction.LoosenPolicyScope,
-            PendingChangeAction.ReleaseDeviceOwner -> false
+            is PendingAction.LoosenPolicyScope,
+            PendingAction.ReleaseDeviceOwner -> false
         }
     }
 
-    private fun dedupKeyForAction(action: PendingChangeAction): String? = when (action) {
-        is PendingChangeAction.DecreaseDelay -> "decrease_delay"
-        is PendingChangeAction.DeleteSchedule -> "delete_schedule:${action.scheduleId}"
-        is PendingChangeAction.DisableSchedule -> "disable_schedule:${action.scheduleId}"
-        is PendingChangeAction.LoosenSchedule -> "edit_schedule:${action.updatedSchedule.id}"
-        is PendingChangeAction.LoosenHardening -> "loosen_hardening"
-        is PendingChangeAction.LoosenPrivateDns -> "loosen_private_dns"
-        is PendingChangeAction.LoosenAllowedInternetApps -> "loosen_allowed_internet_apps"
-        is PendingChangeAction.LoosenPolicyScope -> "loosen_scope:${action.setting.name}"
-        PendingChangeAction.ReleaseDeviceOwner -> "release_device_owner"
+    private fun dedupKeyForAction(action: PendingAction): String? = when (action) {
+        is PendingAction.DecreaseDelay -> "decrease_delay"
+        is PendingAction.DeleteSchedule -> "delete_schedule:${action.scheduleId}"
+        is PendingAction.DisableSchedule -> "disable_schedule:${action.scheduleId}"
+        is PendingAction.LoosenSchedule -> "edit_schedule:${action.updatedSchedule.id}"
+        is PendingAction.LoosenHardening -> "loosen_hardening"
+        is PendingAction.LoosenDns -> "loosen_dns"
+        is PendingAction.LoosenAllowedApps -> "loosen_allowed_apps"
+        is PendingAction.LoosenPolicyScope -> "loosen_scope:${action.setting.name}"
+        PendingAction.ReleaseDeviceOwner -> "release_device_owner"
     }
 
-    private fun mergeTightenedHardening(local: HardeningConfig, remote: HardeningConfig): HardeningConfig {
-        return HardeningConfig(
+    private fun mergeTightenedHardening(local: Hardening, remote: Hardening): Hardening {
+        return Hardening(
             lockVpn = local.lockVpn || remote.lockVpn,
             lockPrivateDns = local.lockPrivateDns || remote.lockPrivateDns,
             lockDateTime = local.lockDateTime || remote.lockDateTime,
@@ -439,11 +439,11 @@ object SyncMergeEngine {
         )
     }
 
-    private fun isDnsTightening(old: PrivateDnsConfig, updated: PrivateDnsConfig): Boolean {
+    private fun isDnsTightening(old: DnsConfig, updated: DnsConfig): Boolean {
         return when (old.mode) {
-            PrivateDnsMode.SYSTEM_DEFAULT -> true
-            PrivateDnsMode.OFF -> updated.mode != PrivateDnsMode.SYSTEM_DEFAULT
-            PrivateDnsMode.LOCKED_HOST -> false
+            DnsMode.SYSTEM_DEFAULT -> true
+            DnsMode.OFF -> updated.mode != DnsMode.SYSTEM_DEFAULT
+            DnsMode.LOCKED_HOST -> false
         }
     }
 

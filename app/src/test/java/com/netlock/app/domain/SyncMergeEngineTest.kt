@@ -1,15 +1,15 @@
 package com.netlock.app.domain
 
-import com.netlock.app.model.BlackoutSchedule
 import com.netlock.app.model.ClockSnapshot
-import com.netlock.app.model.HardeningConfig
+import com.netlock.app.model.DnsConfig
+import com.netlock.app.model.DnsMode
+import com.netlock.app.model.Hardening
 import com.netlock.app.model.KillSwitchState
 import com.netlock.app.model.NetLockPolicy
+import com.netlock.app.model.PendingAction
 import com.netlock.app.model.PendingChange
-import com.netlock.app.model.PendingChangeAction
 import com.netlock.app.model.PolicyScope
-import com.netlock.app.model.PrivateDnsConfig
-import com.netlock.app.model.PrivateDnsMode
+import com.netlock.app.model.Schedule
 import com.netlock.app.model.ScopedSetting
 import com.netlock.app.model.SyncConfig
 import com.netlock.app.model.SyncedPendingIntent
@@ -32,20 +32,20 @@ class SyncMergeEngineTest {
 
     @Test
     fun `buildPushPayload excludes kill switch, local schedules, and local-scoped settings`() {
-        val localSched = BlackoutSchedule(
+        val localSched = Schedule(
             id = "local-1",
             name = "Local Focus",
             daysOfWeek = setOf(1, 2),
-            startMinuteOfDay = 540,
-            endMinuteOfDay = 1020,
+            startMin = 540,
+            endMin = 1020,
             scope = PolicyScope.LOCAL
         )
-        val syncedSched = BlackoutSchedule(
+        val syncedSched = Schedule(
             id = "sync-1",
             name = "Bedtime",
             daysOfWeek = setOf(1, 2, 3),
-            startMinuteOfDay = 1320,
-            endMinuteOfDay = 420,
+            startMin = 1320,
+            endMin = 420,
             scope = PolicyScope.ALL_DEVICES
         )
         val policy = NetLockPolicy(
@@ -65,23 +65,23 @@ class SyncMergeEngineTest {
                 PendingChange(
                     id = "p-release",
                     summary = "Release DPC",
-                    createdAtEpochMs = clock.epochMs,
-                    effectiveAtEpochMs = clock.epochMs + 3_600_000L,
+                    createdAtMs = clock.epochMs,
+                    effectiveAtMs = clock.epochMs + 3_600_000L,
                     durationMs = 3_600_000L,
                     createdAtElapsedMs = clock.elapsedMs,
                     bootCount = clock.bootCount,
-                    action = PendingChangeAction.ReleaseDeviceOwner,
+                    action = PendingAction.ReleaseDeviceOwner,
                     scope = PolicyScope.ALL_DEVICES
                 ),
                 PendingChange(
                     id = "p-hardening",
                     summary = "Loosen hardening",
-                    createdAtEpochMs = clock.epochMs,
-                    effectiveAtEpochMs = clock.epochMs + 3_600_000L,
+                    createdAtMs = clock.epochMs,
+                    effectiveAtMs = clock.epochMs + 3_600_000L,
                     durationMs = 3_600_000L,
                     createdAtElapsedMs = clock.elapsedMs,
                     bootCount = clock.bootCount,
-                    action = PendingChangeAction.LoosenHardening(HardeningConfig(blockSafeBoot = false)),
+                    action = PendingAction.LoosenHardening(Hardening(blockSafeBoot = false)),
                     scope = PolicyScope.ALL_DEVICES
                 )
             ),
@@ -92,7 +92,7 @@ class SyncMergeEngineTest {
         assertEquals(listOf("sync-1"), payload.schedules.map { it.id })
         assertNull(payload.delayMinutes)
         assertNotNull(payload.hardening)
-        assertNull(payload.privateDns)
+        assertNull(payload.dns)
         assertEquals(listOf("p-hardening"), payload.pendingIntents.map { it.id })
     }
 
@@ -102,16 +102,16 @@ class SyncMergeEngineTest {
             delayMinutes = 60,
             delayScope = PolicyScope.ALL_DEVICES,
             delayUpdatedAtEpochMs = 1_900_000_000_000L,
-            privateDns = PrivateDnsConfig(PrivateDnsMode.LOCKED_HOST, "dns.quad9.net"),
+            dns = DnsConfig(DnsMode.LOCKED_HOST, "dns.quad9.net"),
             privateDnsScope = PolicyScope.ALL_DEVICES,
             privateDnsUpdatedAtEpochMs = 1_900_000_000_000L,
             schedules = listOf(
-                BlackoutSchedule(
+                Schedule(
                     id = "s-local",
                     name = "Local Only",
                     daysOfWeek = setOf(1),
-                    startMinuteOfDay = 600,
-                    endMinuteOfDay = 700,
+                    startMin = 600,
+                    endMin = 700,
                     scope = PolicyScope.LOCAL
                 )
             )
@@ -120,19 +120,19 @@ class SyncMergeEngineTest {
         val remote = SyncedPolicyBundle(
             revision = 5,
             schedules = listOf(
-                BlackoutSchedule(
+                Schedule(
                     id = "s-new",
                     name = "Synced Night",
                     daysOfWeek = setOf(1, 2, 3, 4, 5),
-                    startMinuteOfDay = 1320,
-                    endMinuteOfDay = 420,
+                    startMin = 1320,
+                    endMin = 420,
                     scope = PolicyScope.ALL_DEVICES,
-                    updatedAtEpochMs = 1_999_000_000_000L
+                    updatedAtMs = 1_999_000_000_000L
                 )
             ),
             delayMinutes = 15,
             delayUpdatedAtEpochMs = 1_999_000_000_000L,
-            privateDns = PrivateDnsConfig(PrivateDnsMode.SYSTEM_DEFAULT, ""),
+            dns = DnsConfig(DnsMode.SYSTEM_DEFAULT, ""),
             privateDnsUpdatedAtEpochMs = 1_999_000_000_000L
         )
 
@@ -143,9 +143,9 @@ class SyncMergeEngineTest {
 
         // Delay and Private DNS loosening MUST remain queued for full local 60 minutes
         assertEquals(60, res.mergedPolicy.delayMinutes)
-        assertEquals(PrivateDnsMode.LOCKED_HOST, res.mergedPolicy.privateDns.mode)
+        assertEquals(DnsMode.LOCKED_HOST, res.mergedPolicy.dns.mode)
         assertEquals(2, res.mergedPolicy.pendingChanges.size)
-        assertTrue(res.mergedPolicy.pendingChanges.all { it.effectiveAtEpochMs == clock.epochMs + 60 * 60_000L })
+        assertTrue(res.mergedPolicy.pendingChanges.all { it.effectiveAtMs == clock.epochMs + 60 * 60_000L })
 
         // Repeated sync with same loosening does NOT duplicate pending items
         val res2 = SyncMergeEngine.mergeRemote(res.mergedPolicy, remote, clock)
@@ -159,14 +159,14 @@ class SyncMergeEngineTest {
             delayMinutes = 30,
             delayScope = PolicyScope.ALL_DEVICES,
             schedules = listOf(
-                BlackoutSchedule(
+                Schedule(
                     id = "s-sync",
                     name = "Synced",
                     daysOfWeek = setOf(1),
-                    startMinuteOfDay = 600,
-                    endMinuteOfDay = 700,
+                    startMin = 600,
+                    endMin = 700,
                     scope = PolicyScope.ALL_DEVICES,
-                    updatedAtEpochMs = 1_000L
+                    updatedAtMs = 1_000L
                 )
             )
         )
@@ -175,8 +175,8 @@ class SyncMergeEngineTest {
         val intent = SyncedPendingIntent(
             id = "intent-del-1",
             summary = "Delete Synced",
-            createdAtEpochMs = clock.epochMs - 1_000_000L, // Even if older remotely, local starts full 30m!
-            action = PendingChangeAction.DeleteSchedule("s-sync")
+            createdAtMs = clock.epochMs - 1_000_000L, // Even if older remotely, local starts full 30m!
+            action = PendingAction.DeleteSchedule("s-sync")
         )
         val merged1 = SyncMergeEngine.mergeRemote(
             local,
@@ -184,7 +184,7 @@ class SyncMergeEngineTest {
             clock
         )
         assertEquals(1, merged1.mergedPolicy.pendingChanges.size)
-        assertEquals(clock.epochMs + 30 * 60_000L, merged1.mergedPolicy.pendingChanges.first().effectiveAtEpochMs)
+        assertEquals(clock.epochMs + 30 * 60_000L, merged1.mergedPolicy.pendingChanges.first().effectiveAtMs)
 
         // Other phone cancelled intent-del-1
         val merged2 = SyncMergeEngine.mergeRemote(
@@ -210,30 +210,30 @@ class SyncMergeEngineTest {
     }
 
     @Test
-    fun `syncing allowedInternetPackages applies remote removals immediately and queues additions`() {
+    fun `syncing allowedPackages applies remote removals immediately and queues additions`() {
         val local = NetLockPolicy(
             delayMinutes = 30,
-            allowedInternetPackages = setOf("com.maps", "com.banking"),
+            allowedPackages = setOf("com.maps", "com.banking"),
             allowedInternetAppsScope = PolicyScope.ALL_DEVICES,
             allowedInternetAppsUpdatedAtEpochMs = 1_900_000_000_000L
         )
 
         val remote = SyncedPolicyBundle(
             revision = 4,
-            allowedInternetPackages = setOf("com.maps", "com.signal"),
+            allowedPackages = setOf("com.maps", "com.signal"),
             allowedInternetAppsUpdatedAtEpochMs = 1_999_000_000_000L
         )
 
         val res = SyncMergeEngine.mergeRemote(local, remote, clock)
-        assertEquals(setOf("com.maps"), res.mergedPolicy.allowedInternetPackages)
+        assertEquals(setOf("com.maps"), res.mergedPolicy.allowedPackages)
         assertEquals(1, res.immediateChanges)
         assertEquals(1, res.queuedChanges)
         assertEquals(1, res.mergedPolicy.pendingChanges.size)
         val action = res.mergedPolicy.pendingChanges.first().action
-        assertTrue(action is PendingChangeAction.LoosenAllowedInternetApps)
+        assertTrue(action is PendingAction.LoosenAllowedApps)
         assertEquals(
             setOf("com.maps", "com.signal"),
-            (action as PendingChangeAction.LoosenAllowedInternetApps).updatedPackages
+            (action as PendingAction.LoosenAllowedApps).updatedPackages
         )
     }
 }

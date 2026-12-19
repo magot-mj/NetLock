@@ -6,6 +6,8 @@ NetLock is a from-scratch Kotlin + Jetpack Compose Android app built specificall
 
 - **[App Usage Documentation (User Guide)](docs/USER_GUIDE.md)** — Samsung One UI ADB provisioning, screen-by-screen walkthrough, Local vs. All-Devices scoping, Fedora/Windows Tailscale sync setup, safe Device Owner release, and troubleshooting.
 - **[App Development Documentation (Developer Guide)](docs/DEVELOPER_GUIDE.md)** — Architecture, data flow, Device Protected Storage schema, monotonic timer & superset classifier internals, Android 29–35 DPC constraints, Blackhole VPN internals, sync wire protocol, build/test commands, and extension guide.
+- **[Go Server Architecture (v2 Design)](docs/SERVER_DESIGN.md)** — Server-Authoritative Group Master (`netlock/server/`), isolated device groups, FIFO anti-bypass queue, dual-listener auth, and CLI spec.
+- **[Feature Roadmap](docs/ROADMAP.md)** — Planned `v1.1+` triggers, block actions, device groups, and usability improvements.
 
 ## Security & Anti-Bypass Model
 
@@ -25,10 +27,10 @@ Anti-bypass sync rule: when another phone (or the sync server) pushes a **tighte
 
 ### Running the Tailscale Sync Server on Your PC
 
-The sync server is a zero-dependency Python 3 script at [sync-server/netlock_sync_server.py](file:///C:/Users/magot/AndroidProjects/netlock/sync-server/netlock_sync_server.py):
+The current `v1.0.0` sync server is a zero-dependency Python 3 script at [sync-server/netlock_sync_server.py](sync-server/netlock_sync_server.py) (with the v2 Go server replacement designed in [docs/SERVER_DESIGN.md](docs/SERVER_DESIGN.md)):
 
-```powershell
-python C:\Users\magot\AndroidProjects\netlock\sync-server\netlock_sync_server.py
+```bash
+python3 sync-server/netlock_sync_server.py
 ```
 
 On first run it automatically detects your Tailscale IPv4 address (e.g. `100.88.65.106`), creates a persistent Bearer token in `sync-server/data/sync_config.json`, and prints the URL and token.

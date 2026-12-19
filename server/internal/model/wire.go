@@ -1,0 +1,78 @@
+package model
+
+type ErrorResponse struct {
+	Error string `json:"error"`
+}
+
+type HealthResponse struct {
+	Ok           bool  `json:"ok"`
+	ServerTimeMs int64 `json:"serverTimeMs"`
+	Revision     int64 `json:"revision"`
+}
+
+type DevicePolicyResponse struct {
+	ServerTimeMs  int64           `json:"serverTimeMs"`
+	DeviceId      string          `json:"deviceId"`
+	GroupId       string          `json:"groupId"`
+	GroupName     string          `json:"groupName"`
+	Timezone      string          `json:"timezone"`
+	GroupRevision int64           `json:"groupRevision"`
+	Policy        GroupPolicy     `json:"policy"`
+	PendingQueue  []PendingChange `json:"pendingQueue"`
+}
+
+type DeviceHeartbeatRequest struct {
+	DeviceId           string `json:"deviceId"`
+	DeviceName         string `json:"deviceName"`
+	AppVersion         string `json:"appVersion"`
+	LastPulledRevision int64  `json:"lastPulledRevision"`
+}
+
+type DeviceHeartbeatResponse struct {
+	Ok            bool   `json:"ok"`
+	ServerTimeMs  int64  `json:"serverTimeMs"`
+	GroupId       string `json:"groupId"`
+	GroupRevision int64  `json:"groupRevision"`
+}
+
+type AdminStatusResponse struct {
+	ServerTimeMs int64              `json:"serverTimeMs"`
+	Revision     int64              `json:"revision"`
+	Groups       map[string]*Group  `json:"groups"`
+	Devices      map[string]*Device `json:"devices"`
+}
+
+type MutationResult struct {
+	Outcome       string         `json:"outcome"`
+	Message       string         `json:"message"`
+	GroupRevision int64          `json:"groupRevision"`
+	Pending       *PendingChange `json:"pending,omitempty"`
+}
+
+type CreateGroupRequest struct {
+	Id        string `json:"id"`
+	Name      string `json:"name"`
+	Timezone  string `json:"timezone,omitempty"`
+	CloneFrom string `json:"cloneFrom,omitempty"`
+}
+
+type SetDelayRequest struct {
+	DelayMinutes int `json:"delayMinutes"`
+}
+
+type SetAppsRequest struct {
+	Mode     string   `json:"mode"`
+	Packages []string `json:"packages"`
+}
+
+type SetLanRequest struct {
+	AllowLan bool `json:"allowLan"`
+}
+
+type AssignDeviceGroupRequest struct {
+	GroupId string `json:"groupId"`
+}
+
+type AuditResponse struct {
+	Events []AuditEvent `json:"events"`
+}

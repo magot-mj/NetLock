@@ -53,11 +53,27 @@ class PolicyRepository private constructor(context: Context) {
         return try {
             val raw = file.readText(Charsets.UTF_8)
             if (raw.isBlank()) NetLockPolicy()
-            else json.decodeFromString(NetLockPolicy.serializer(), raw)
+            else json.decodeFromString(NetLockPolicy.serializer(), migrateLegacyJson(raw))
         } catch (e: Exception) {
             Log.e(TAG, "Failed to parse persisted policy, falling back to defaults", e)
             NetLockPolicy()
         }
+    }
+
+    internal fun migrateLegacyJson(raw: String): String {
+        return raw
+            .replace("\"startMinuteOfDay\":", "\"startMin\":")
+            .replace("\"endMinuteOfDay\":", "\"endMin\":")
+            .replace("\"updatedAtEpochMs\":", "\"updatedAtMs\":")
+            .replace("\"privateDns\":", "\"dns\":")
+            .replace("\"allowedInternetPackages\":", "\"allowedPackages\":")
+            .replace("\"updatedPrivateDns\":", "\"updatedDns\":")
+            .replace("\"createdAtEpochMs\":", "\"createdAtMs\":")
+            .replace("\"effectiveAtEpochMs\":", "\"effectiveAtMs\":")
+            .replace("\"type\":\"loosen_private_dns\"", "\"type\":\"loosen_dns\"")
+            .replace("\"type\": \"loosen_private_dns\"", "\"type\":\"loosen_dns\"")
+            .replace("\"type\":\"loosen_allowed_internet_apps\"", "\"type\":\"loosen_allowed_apps\"")
+            .replace("\"type\": \"loosen_allowed_internet_apps\"", "\"type\":\"loosen_allowed_apps\"")
     }
 
     private fun saveInternal(policy: NetLockPolicy) {

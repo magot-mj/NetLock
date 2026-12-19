@@ -1,13 +1,13 @@
 # NetLock Server Design (`netlock-server`)
 
 **Date:** 2026-12-17  
-**Status:** Design Finalized (pre-implementation)  
+**Status:** Implemented & Verified (v2.0.0 — ready for Android v1.1 cutover)  
 **Language & Stack:** Go (standard library only — zero third-party dependencies)  
 **Binary:** Single compiled binary `netlock` (`netlock serve` + `netlock ctl`)  
 **Code Location:** `netlock/server/` (replaces `sync-server/` once verified)  
 **Runtime Data Dir:** `~/.local/share/netlock` (`0700`)
 
-> **Future Kotlin + Ktor Migration Note:** All JSON field names (`camelCase`) and `PendingChangeAction` `"type"` discriminator tags are kept 1:1 with Kotlin `kotlinx.serialization` ([PolicyModels.kt](../app/src/main/java/com/netlock/app/model/PolicyModels.kt)) so a future Ktor `:server` sharing a `:shared` Kotlin module can load `~/.local/share/netlock/state.json` and serve `/v2/*` as a drop-in replacement without Android client changes.
+> **Future Kotlin + Ktor Migration Note:** All JSON field names (`camelCase`), `Id` word casing, and `PendingAction` `"type"` discriminator tags share strict 1:1 parity across Go structs, JSON payloads, and Kotlin `kotlinx.serialization` ([PolicyModels.kt](../app/src/main/java/com/netlock/app/model/PolicyModels.kt)) so a future Ktor `:server` sharing a `:shared` Kotlin module can load `~/.local/share/netlock/state.json` and serve `/v2/*` as a drop-in replacement without Android client changes.
 
 ---
 
@@ -33,29 +33,30 @@ netlock/server/
 ├── cmd/netlock/
 │   └── main.go                 # Dispatcher: `netlock serve` | `netlock ctl ...` | `netlock version`
 └── internal/
-    ├── model/                  # Pure structs + JSON tags matching Kotlin PolicyModels
-    │   ├── state.go            # ServerState (schemaVersion: 2), Group, DeviceRecord, AuditEvent
-    │   ├── policy.go           # GroupPolicy, BlackoutSchedule, HardeningConfig, PrivateDnsConfig, PendingChange
-    │   └── wire.go             # HTTP DTOs (v2 device, v2 admin, v1 legacy bridge)
+    ├── model/                  # Pure structs + 1:1 JSON tags matching Kotlin PolicyModels
+    │   ├── policy.go           # GroupPolicy, Schedule, Hardening, DnsMode, DnsConfig, PendingChange, PendingAction
+    │   ├── state.go            # ServerState (schemaVersion: 2), Group, Device, ServerConfig, AuditEvent
+    │   └── wire.go             # HTTP DTOs (v2 device, v2 admin, health, error)
     ├── policy/                 # Pure domain logic (ZERO I/O; injected clock for deterministic tests)
     │   ├── evaluator.go        # Timezone-aware schedule windows, active-window end, FIFO queue maturation
     │   ├── classifier.go       # Tightening vs loosening (10,080-min weekly superset, hardening, DNS, LAN, group move)
     │   └── policy_test.go
     ├── store/                  # Storage HAL interface + Atomic JSON implementation
-    │   ├── store.go            # Store interface (Load, Save, AppendAudit) — seam for future SQLite swap
-    │   ├── json_store.go       # sync.RWMutex + fsync + os.Rename atomic state.json + O_APPEND audit.jsonl + v1 migration
+    │   ├── store.go            # Store interface (LoadConfig, LoadState, SaveState, AppendAudit, ReadAuditTail)
+    │   ├── json_store.go       # sync.RWMutex + fsync + os.Rename atomic state.json + O_APPEND audit.jsonl
     │   └── store_test.go
-    ├── auth/                   # Network & token boundary enforcement
-    │   ├── auth.go             # Tailnet IP check (100.64.0.0/10, fd7a:115c:a1e0::/48), loopback check, subtle.ConstantTimeCompare
+    ├── auth/                   # Network, token & Tailscale identity enforcement
+    │   ├── auth.go             # Tailnet/loopback check, subtle.ConstantTimeCompare, trustedAdminNodes via tailscaled Unix socket whois, Option C ActorLabel
     │   └── auth_test.go
     ├── api/                    # stdlib net/http router & handlers (Go 1.22+ method/path patterns)
     │   ├── server.go           # Dual-listener HTTP server, graceful SIGINT/SIGTERM shutdown, 1-min maturation tick
     │   ├── device_handlers.go  # GET /v2/device/policy, POST /v2/device/heartbeat
     │   ├── admin_handlers.go   # /v2/admin/* endpoints for CLI & future dashboard
-    │   ├── legacy_v1.go        # Transitional GET/POST /v1/sync read-only bridge -> groups["default"]
     │   └── api_test.go
     ├── cli/                    # `netlock ctl` HTTP client (localhost or Tailscale + Admin Bearer token)
-    │   └── cli.go
+    │   ├── client.go
+    │   ├── cli.go
+    │   └── cli_test.go
     └── web/                    # (Future phase) `//go:embed static/*` dashboard served on /admin -> /v2/admin/*
 ```
 
@@ -70,109 +71,111 @@ All runtime state lives outside the Git repo under `~/.local/share/netlock` (`ch
    - `adminToken`: randomly generated via `crypto/rand` on first run if absent.
    - `defaultGroup`: `"default"`.
    - `defaultTimezone`: Fedora local IANA timezone (e.g. `"America/Vancouver"`).
+   - `trustedAdminNodes`: optional list of Tailscale node names (e.g. `["idea-s3"]`) authorized for passwordless Tailnet admin access via `/run/tailscale/tailscaled.sock` `whois`.
 2. **`state.json`** (`0600`, `schemaVersion: 2`):
    - Guarded in memory by `sync.RWMutex`.
    - Persisted atomically via write to `state.json.tmp` → `fsync()` → `os.Rename()` → `state.json`.
    - Top-level structure:
      - `schemaVersion`: `2`
      - `revision`: global monotonic `int64`
-     - `groups`: `map[groupId]Group`
+     - `groups`: `map[groupId]*Group`
        - `id`, `name`, `timezone` (IANA), `revision`
-       - `policy`:
+       - `policy` (`GroupPolicy`):
          - `delayMinutes` (int)
-         - `schedules`: `map[scheduleId]BlackoutSchedule` (includes `v1.1` `allowEssentialApps: bool`)
-         - `hardening`: `HardeningConfig` (`lockVpn` defaults to `false`)
-         - `privateDns`: `PrivateDnsConfig`
-         - `allowedInternetPackages`: `[]string`
-         - `allowLocalNetwork`: `bool` (LAN opt-in, defaults to `false`)
-       - `pendingQueue`: ordered `[]PendingChange` (FIFO)
-     - `devices`: `map[deviceId]DeviceRecord`
-       - `deviceId` (immutable Android UUID), `deviceName`, `groupId`, `appVersion`, `lastSeenEpochMs`, `lastPulledRevision`
+         - `schedules`: `map[scheduleId]Schedule` (`startMin`, `endMin`, `updatedAtMs`, `allowEssentialApps: bool`, etc.)
+         - `hardening`: `Hardening` (`lockVpn` defaults to `false`)
+         - `dns`: `DnsConfig`
+         - `allowedPackages`: `[]string`
+         - `allowLan`: `bool` (LAN opt-in, defaults to `false`)
+       - `pendingQueue`: ordered `[]PendingChange` (`createdAtMs`, `startedAtMs`, `effectiveAtMs`, `action: PendingAction`)
+     - `devices`: `map[deviceId]*Device`
+       - `id` (immutable Android UUID), `name`, `groupId`, `appVersion`, `lastSeenMs`, `lastPulledRevision`
 3. **`audit.jsonl`** (`0600`, `O_APPEND`):
    - Append-only JSON Lines log, one record per state mutation or queue event:
-     `{"ts": ..., "actor": "cli@localhost", "group": "phones", "action": "...", "outcome": "applied|queued|cancelled", "detail": "..."}`
+     `{"timestampMs": ..., "actor": "cli@localhost", "groupId": "phones", "action": "...", "outcome": "applied|queued|cancelled", "detail": "..."}`
 
 ### Storage HAL Interface
-`internal/store/store.go` defines a minimal `Store` interface (`Load`, `Save`, `AppendAudit`) so business logic never touches files directly and tests can run against in-memory or temp-dir stores (leaving a clean seam if SQLite is ever needed later).
+`internal/store/store.go` defines a minimal `Store` interface (`LoadConfig`, `LoadState`, `SaveState`, `AppendAudit`, `ReadAuditTail`) so business logic never touches files directly and tests can run against in-memory or temp-dir stores (leaving a clean seam if SQLite is ever needed later).
 
-### Cutover Migration (`~/netlock-sync/data` → `~/.local/share/netlock`)
-- During deployment cutover, existing `~/netlock-sync/data/sync_state.json` is copied into `~/.local/share/netlock/` (leaving `~/netlock-sync/data/` untouched as a backup until verified).
-- On first startup when `state.json` does not exist yet, `JSONStore` automatically imports `sync_state.json` into `groups["default"]` (preserving `allowedInternetPackages`, `schedules`, `hardening`, and `knownDevices`).
+### Fresh Start Policy (`~/.local/share/netlock`)
+- `~/.local/share/netlock/` initializes cleanly with fresh `config.json` and `state.json` on first run; legacy `sync_state.json` migration was intentionally dropped so v2 starts clean (the old `~/netlock-sync/data/` directory remains untouched on disk as a backup).
 
 ---
 
 ## 4. Groups & Device Assignment Semantics
 
 - **Built-in `default` group:**
-  - Always exists, serves as the landing group for unregistered devices and legacy `/v1/sync` clients, and cannot be deleted.
-  - Fresh-install baseline (when no legacy `sync_state.json` exists):
+  - Always exists, serves as the landing group for unregistered devices, and cannot be deleted.
+  - Fresh-install baseline:
     - `delayMinutes`: `60`
     - `timezone`: server local IANA timezone (`America/Vancouver`)
     - `schedules`: `{}`
     - `hardening`: `lockVpn: false`, `lockPrivateDns: true`, `lockDateTime: true`, `blockSafeBoot: true`, `blockAddUser: true`, `blockDebugging: false`, `blockFactoryReset: false`
-    - `privateDns`: `{ "mode": "SYSTEM_DEFAULT", "hostname": "" }`
-    - `allowedInternetPackages`: `[]`
-    - `allowLocalNetwork`: `false`
+    - `dns`: `{ "mode": "SYSTEM_DEFAULT", "hostname": "" }`
+    - `allowedPackages`: `[]`
+    - `allowLan`: `false`
 - **Strictly isolated groups:** Groups do **not** inherit from `default` or each other. Once a device is assigned to `phones`, it receives only `phones`'s policy.
 - **Cloning on creation:** `netlock ctl group create <id> --clone-from <sourceGroup>` copies an existing group's policy baseline (e.g. `default`'s essential internet apps) so new groups don't start empty by accident.
 - **Auto-registration:** When a new `deviceId` calls `/v2/device/policy` or `/v2/device/heartbeat`, it is automatically registered and assigned to `"default"`.
-- **Device keying:** Devices are keyed by immutable `deviceId`; `netlock ctl device assign` accepts either `deviceId` or a unique `deviceName` (e.g. `s23`, `s9`).
+- **Device keying:** Devices are keyed by immutable `id` (`deviceId`); `netlock ctl device assign` accepts either `id` or a unique `name` (e.g. `s23`, `s9`).
 - **Group deletion guard:** `default` cannot be deleted. A custom group with assigned devices (or active pending device moves referencing it) cannot be deleted until all devices are reassigned elsewhere.
 
 ---
 
 ## 5. Server-Side Anti-Bypass Policy Engine (`internal/policy`)
 
-All policy classification and evaluation functions are pure (zero I/O) with an explicit `now` timestamp.
+All policy classification and evaluation functions are pure (zero I/O) with an explicit `nowMs` timestamp.
 
 ### Tightening vs. Loosening Rules
 - **Immediate (tightening):**
   - Increase `delayMinutes`
-  - Add, enable, or expand a schedule (10,080-minute weekly coverage superset), tighten `allowEssentialApps` (`true -> false`), add `blockedPackages`, or enable `blockAllInternet`
-  - Enable any `HardeningConfig` flag
-  - Tighten `PrivateDnsConfig` (`SYSTEM_DEFAULT -> LOCKED_HOST/OFF`, or changing locked hostname if already `OFF`? *Note: changing `LOCKED_HOST` hostname to a different host is treated as loosening/policy change and delay-gated; `SYSTEM_DEFAULT -> LOCKED_HOST` and `LOCKED_HOST -> OFF` are tightening*)
-  - Remove packages from `allowedInternetPackages`
-  - Disable `allowLocalNetwork` (`true -> false`)
+  - Add, enable, or expand a `Schedule` (10,080-minute weekly coverage superset), tighten `allowEssentialApps` (`true -> false`), add `blockedPackages`, or enable `blockAllInternet`
+  - Enable any `Hardening` flag
+  - Tighten `DnsConfig` (`OFF -> SYSTEM_DEFAULT/LOCKED_HOST`, `SYSTEM_DEFAULT -> LOCKED_HOST`)
+  - Remove packages from `allowedPackages`
+  - Disable `allowLan` (`true -> false`)
   - Create a group, or assign a device to a group whose policy is equal or stricter across every dimension
 - **Delay-Gated (loosening → queued):**
   - Decrease `delayMinutes`
-  - Disable, delete, or narrow a schedule, set `allowEssentialApps` (`false -> true`), remove `blockedPackages`, or disable `blockAllInternet`
-  - Disable any `HardeningConfig` flag
-  - Loosen `PrivateDnsConfig` (`OFF -> LOCKED_HOST/SYSTEM_DEFAULT`, `LOCKED_HOST -> SYSTEM_DEFAULT`, or changing `LOCKED_HOST` hostname)
-  - Add packages to `allowedInternetPackages`
-  - Enable `allowLocalNetwork` (`false -> true`)
+  - Disable, delete, or narrow a `Schedule`, set `allowEssentialApps` (`false -> true`), remove `blockedPackages`, or disable `blockAllInternet`
+  - Disable any `Hardening` flag
+  - Loosen `DnsConfig` (`LOCKED_HOST -> SYSTEM_DEFAULT/OFF`, `SYSTEM_DEFAULT -> OFF`, or changing `LOCKED_HOST` hostname)
+  - Add packages to `allowedPackages`
+  - Enable `allowLan` (`false -> true`)
   - Move a device to a group where **any** policy dimension is looser than its current group (queued in the **old group's** FIFO pending queue as `loosen_device_group`)
 
 ### Strict Serial FIFO Pending Queue
-- Only `pendingQueue[0]` actively counts down (`startedAtEpochMs` and `effectiveAtEpochMs` populated; status `ACTIVE`).
-- Items at index `1+` stay paused (`startedAtEpochMs = null`, `effectiveAtEpochMs = null`; status `QUEUED`) and cannot be reordered.
-- **Maturation:** Runs on every read/write and via a 1-minute server background ticker. When `now >= pendingQueue[0].effectiveAtEpochMs`, item `0` applies, `group.revision` bumps, an `applied` event is written to `audit.jsonl`, item `0` is popped, and the new `pendingQueue[0]` (if any) starts its countdown fresh from `now` using the then-current `delayMinutes` + Active-Schedule Lock-In.
+- Only `pendingQueue[0]` actively counts down (`startedAtMs` and `effectiveAtMs` populated; status `ACTIVE`).
+- Items at index `1+` stay paused (`startedAtMs = null`, `effectiveAtMs = null`; status `QUEUED`) and cannot be reordered.
+- **Maturation:** Runs on every read/write and via a 1-minute server background ticker. When `nowMs >= pendingQueue[0].effectiveAtMs`, item `0` applies, `group.revision` bumps, an `applied` event is written to `audit.jsonl`, item `0` is popped, and the new `pendingQueue[0]` (if any) starts its countdown fresh from `nowMs` using the then-current `delayMinutes` + Active-Schedule Lock-In.
 - **Deduplication (`dedupKey`):**
-  - Keys: `delay`, `hardening`, `private_dns`, `allowed_internet_apps`, `allow_local_network`, `schedule:<scheduleId>`, `device_group:<deviceId>`.
+  - Keys: `delay`, `hardening`, `dns`, `allowed_apps`, `lan`, `schedule:<scheduleId>`, `device_group:<deviceId>`.
   - Queueing another loosening with an existing `dedupKey` updates that entry's payload in place without resetting/shortening an active countdown or jumping ahead in the FIFO queue.
-  - Applying an immediate tightening automatically cancels any obsolete pending item sharing the same `dedupKey` (if that was index `0`, index `1` starts its full countdown from `now`).
-- **Cancellation:** Any pending item can be cancelled immediately (`outcome: "cancelled"` in `audit.jsonl`). Cancelling index `0` immediately starts index `1`'s full countdown from `now`.
+  - Applying an immediate tightening automatically cancels any obsolete pending item sharing the same `dedupKey` (if that was index `0`, index `1` starts its full countdown from `nowMs`).
+- **Cancellation:** Any pending item can be cancelled immediately (`outcome: "cancelled"` in `audit.jsonl`). Cancelling index `0` immediately starts index `1`'s full countdown from `nowMs`.
 
 ### Active-Schedule Lock-In
 - When a schedule-loosening action (`disable_schedule`, `delete_schedule`, `loosen_schedule`) or a loosening `loosen_device_group` reaches index `0`, the engine checks whether the target schedule (or any schedule in the old group for a group move) is currently active in `group.timezone`:
-  - If active and **not** a continuous 24/7 schedule (`startMinuteOfDay == endMinuteOfDay` on all 7 days):
-    `effectiveAtEpochMs = max(now + delayMinutes, currentActiveWindowEndEpochMs)`
+  - If active and **not** a continuous 24/7 schedule (`startMin == endMin` on all 7 days):
+    `effectiveAtMs = max(nowMs + delayMinutes, currentActiveWindowEndMs)`
   - Continuous 24/7 schedules fall back to normal `delayMinutes` so they remain editable.
 
-### Kotlin-Compatible `PendingChangeAction` `"type"` Tags
+### Unified `PendingAction` `"type"` Tags (Go & Kotlin)
 - `decrease_delay`
 - `delete_schedule`
 - `disable_schedule`
 - `loosen_schedule`
 - `loosen_hardening`
-- `loosen_private_dns`
-- `loosen_allowed_internet_apps`
-- `loosen_allow_local_network`
+- `loosen_dns`
+- `loosen_allowed_apps`
+- `loosen_lan`
 - `loosen_device_group`
 
 ---
 
 ## 6. Network Listeners, Auth & API Endpoints
+
+> **Legacy `/v1/sync` Dropped (Option A, 2026-12-17):** The Go server implements `/health` and `/v2/*` cleanly without a legacy `/v1/sync` bridge. The existing Python `sync-server/` remains untouched until both the Go server and Android `v1.1` cut over together.
 
 ### Dual-Listener Binding
 `netlock serve` binds two HTTP sockets in the same Go process (LAN interfaces are never bound):
@@ -181,28 +184,30 @@ All policy classification and evaluation functions are pure (zero I/O) with an e
 
 ### Authorization Matrix
 - Any request whose peer IP is neither loopback nor Tailnet (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`) → `403 Forbidden`.
-- **Device & Health routes (`/health`, `/v2/device/*`, legacy `/v1/sync`):** Permitted for Tailnet & loopback peers. Strictly scoped to the requesting `deviceId`'s assigned group; cannot enumerate other groups or mutate server policy.
+- **Device & Health routes (`/health`, `/v2/device/*`):** Permitted for Tailnet & loopback peers. Strictly scoped to the requesting `deviceId`'s assigned group; cannot enumerate other groups or mutate server policy.
 - **Admin routes (`/v2/admin/*`):**
   - On `127.0.0.1` listener: allowed without token (Fedora local / SSH user).
-  - On Tailscale IP listener: requires `Authorization: Bearer <adminToken>` checked via `subtle.ConstantTimeCompare` (prevents phones on the tailnet from calling admin APIs).
+  - On Tailscale IP listener: allowed if **either** the peer's cryptographically verified Tailscale node name (via `/run/tailscale/tailscaled.sock` `whois`) is in `trustedAdminNodes` **or** a valid `Authorization: Bearer <adminToken>` header is provided (`subtle.ConstantTimeCompare`; untrusted phones on the Tailnet remain read-only and get `401` without a token).
+- **Actor labeling (Option C):**
+  - Loopback: uses sanitized `X-NetLock-Actor` header (`"cli:<actor>"`), falling back to `"cli@localhost"`.
+  - Tailnet: uses `"admin@<tailscale-node>"` from `/run/tailscale/tailscaled.sock` `whois`, falling back to `"admin@<ip>"` (ignores `X-NetLock-Actor` on Tailnet to prevent identity spoofing).
 
 ### HTTP Endpoints
 
 | Surface | Method & Path | Purpose |
 | --- | --- | --- |
-| **Health** | `GET /health` | Server time (`serverTimeEpochMs`), global `revision`, ok status |
+| **Health** | `GET /health` | Server time (`serverTimeMs`), global `revision`, ok status |
 | **Device** | `GET /v2/device/policy?deviceId=...&deviceName=...&appVersion=...` | Auto-register if new (`default`), mature FIFO queue, update heartbeat, return assigned group policy snapshot + revision |
-| **Device** | `POST /v2/device/heartbeat` | Record `lastSeenEpochMs`, `lastPulledRevision`, `appVersion` |
-| **Legacy** | `GET /v1/sync`, `POST /v1/sync` | Transitional bridge for `v1.0.0` phones: returns `groups["default"]` as `SyncedPolicyBundle` and records device check-in; **ignores incoming phone policy writes** |
-| **Admin** | `GET /v2/admin/status` | Full overview (groups, devices, pending queues, server time/revision) |
+| **Device** | `POST /v2/device/heartbeat` | Record `lastSeenMs`, `lastPulledRevision`, `appVersion` |
+| **Admin** | `GET /v2/admin/status` | Full overview (groups, devices, pending queues, `serverTimeMs`, `revision`) |
 | **Admin** | `GET /v2/admin/groups`, `POST /v2/admin/groups` | List groups; create group (optional `cloneFrom`) |
 | **Admin** | `GET /v2/admin/groups/{id}`, `DELETE /v2/admin/groups/{id}` | Inspect group; delete custom empty group |
-| **Admin** | `PUT/DELETE /v2/admin/groups/{id}/schedules/{sid}` | Add/edit/enable/disable/delete schedule (classified tighten vs loosen) |
+| **Admin** | `PUT/DELETE /v2/admin/groups/{id}/schedules/{sid}`, `POST .../enable`, `POST .../disable` | Add/edit/enable/disable/delete `Schedule` (classified tighten vs loosen) |
 | **Admin** | `PUT /v2/admin/groups/{id}/delay` | Set group `delayMinutes` |
-| **Admin** | `PUT /v2/admin/groups/{id}/hardening` | Update group `HardeningConfig` |
-| **Admin** | `PUT /v2/admin/groups/{id}/dns` | Update group `PrivateDnsConfig` |
-| **Admin** | `PUT /v2/admin/groups/{id}/apps` | Replace/add/remove `allowedInternetPackages` |
-| **Admin** | `PUT /v2/admin/groups/{id}/lan` | Set group `allowLocalNetwork` |
+| **Admin** | `PUT /v2/admin/groups/{id}/hardening` | Update group `Hardening` |
+| **Admin** | `PUT /v2/admin/groups/{id}/dns` | Update group `DnsConfig` |
+| **Admin** | `PUT /v2/admin/groups/{id}/apps` | Replace/add/remove `allowedPackages` |
+| **Admin** | `PUT /v2/admin/groups/{id}/lan` | Set group `allowLan` |
 | **Admin** | `GET /v2/admin/groups/{id}/pending`, `DELETE /v2/admin/groups/{id}/pending/{pid}` | Inspect or cancel a FIFO pending item |
 | **Admin** | `GET /v2/admin/devices`, `PUT /v2/admin/devices/{dev}/group` | List devices; assign/move device group (anti-bypass checked) |
 | **Admin** | `GET /v2/admin/audit` | Tail recent `audit.jsonl` entries (filterable by `group` / `limit`) |
@@ -211,30 +216,30 @@ All policy classification and evaluation functions are pure (zero I/O) with an e
 
 ## 7. CLI (`netlock ctl`)
 
-Defaults to `http://127.0.0.1:8765` on Fedora; accepts `--server` (`NETLOCK_SERVER`) and `--token` (`NETLOCK_ADMIN_TOKEN`) for remote laptop use over Tailscale.
+Defaults to `http://127.0.0.1:8765` on Fedora; accepts global `--server` (`NETLOCK_SERVER`), `--token` (`NETLOCK_ADMIN_TOKEN`), and `--json` (raw JSON output). `--group` defaults to `"default"` across all group-scoped commands.
 
 - `netlock ctl status`
 - `netlock ctl group list | create <id> [--name ...] [--tz ...] [--clone-from <group>] | show <id> | delete <id>`
 - `netlock ctl device list | assign <deviceId-or-name> <groupId>`
-- `netlock ctl schedule list|add|edit|enable|disable|delete --group <id> ...`
-- `netlock ctl delay set <minutes> --group <id>`
-- `netlock ctl hardening set --group <id> [--lock-vpn=...] [--lock-dns=...] ...`
-- `netlock ctl dns set --group <id> --mode <SYSTEM_DEFAULT|OFF|LOCKED_HOST> [--host ...]`
-- `netlock ctl apps list|add|remove --group <id> <pkg...>`
-- `netlock ctl lan set <on|off> --group <id>`
-- `netlock ctl pending list|cancel <pendingId> --group <id>`
+- `netlock ctl schedule list|add|edit|set|enable|disable|delete [--group default] ...` (`add`/`edit`/`set` are aliases)
+- `netlock ctl delay set <minutes> [--group default]`
+- `netlock ctl hardening set [--group default] [--lock-vpn=...] [--lock-dns=...] ...` (partial update — fetches current group first and only overrides flags explicitly passed)
+- `netlock ctl dns set [--group default] --mode <SYSTEM_DEFAULT|OFF|LOCKED_HOST> [--host ...]`
+- `netlock ctl apps list|add|remove|replace [--group default] <pkg...>`
+- `netlock ctl lan set <on|off> [--group default]`
+- `netlock ctl pending list|cancel <pendingId> [--group default]`
 - `netlock ctl audit [--tail 20] [--group <id>]`
 
 ---
 
 ## 8. Fedora Deployment & Cutover Plan
 
-1. Install Go toolchain on Fedora (`golang`), scaffold and test `netlock/server/` (`go test ./...`).
-2. Compile single binary (e.g. `~/.local/bin/netlock` or `netlock/server/bin/netlock`).
-3. Copy `~/netlock-sync/data/sync_state.json` → `~/.local/share/netlock/sync_state.json` (`chmod 700` dir, `600` files); keep `~/netlock-sync/data/` intact as backup.
+1. Install Go toolchain on Fedora (`golang`), scaffold and test `netlock/server/` (`go test -race ./...`).
+2. Compile single binary (`~/.local/bin/netlock`).
+3. Ensure `~/.local/share/netlock` exists (`chmod 700`); `netlock serve` initializes fresh `config.json` and `state.json` automatically on first run (keeping `~/netlock-sync/data/` intact as legacy backup).
 4. Update `~/.config/systemd/user/netlock-sync.service` to invoke `netlock serve --data-dir %h/.local/share/netlock --listen-local 127.0.0.1:8765 --listen-tailscale 100.106.217.111:8765`.
 5. Update `.git/hooks/post-merge` to rebuild the Go binary and restart `netlock-sync.service` on merge.
-6. Verify `/health`, legacy `/v1/sync` with `s23`/`s9`, and `netlock ctl status`.
+6. Verify `/health`, `netlock ctl status`, and Android `v1.1` `/v2/device/*` sync with `s23`/`s9`.
 
 ---
 
@@ -243,12 +248,14 @@ Defaults to `http://127.0.0.1:8765` on Fedora; accepts `--server` (`NETLOCK_SERV
 | Decision | Choice | Notes |
 | --- | --- | --- |
 | Authority model | Server-Authoritative Group Master (Option 2) | Phones read-only for group rules; own `LOCAL` + Kill Switch |
-| Server language & deps | Go, zero external deps (stdlib only) | Single binary (`serve` + `ctl`); Kotlin+Ktor-compatible JSON preserved |
+| Server language & deps | Go, zero external deps (stdlib only) | Single binary (`serve` + `ctl`); Kotlin+Ktor migration path kept open |
 | Repo location | `netlock/server/` inside monorepo | Replaces `sync-server/` after cutover verification |
 | Storage backend | `Store` HAL + Atomic JSON (`state.json`) + `audit.jsonl` | `fsync` + atomic rename; zero deps; clean SQLite seam later |
-| Data directory | `~/.local/share/netlock` (`0700` / `0600`) | Separate from Git repo; migrates `sync_state.json` from `~/netlock-sync/data` |
+| Data directory | `~/.local/share/netlock` (`0700` / `0600`) | Separate from Git repo; starts fresh without migrating legacy `sync_state.json` |
 | Network listeners | Dual listener (`127.0.0.1:8765` + `100.106.217.111:8765`) | LAN never bound; non-Tailnet rejected `403` |
-| Admin auth boundary | Loopback trusted + Tailscale requires Admin Bearer Token | Constant-time compare; phones on Tailnet remain read-only |
+| Admin auth boundary | Loopback trusted + Tailscale `trustedAdminNodes` (via `whois`) or Bearer token + Option C actor labeling | Constant-time compare; `X-NetLock-Actor` used on loopback only; phones on Tailnet remain read-only |
 | Anti-bypass enforcement | Dual-layer (Server + Phone) | Server runs FIFO pending queue + Active-Schedule Lock-In (group timezone) |
 | Group isolation | `default` + strictly isolated custom groups (`--clone-from` supported) | Unregistered devices auto-land in `default`; non-empty custom groups cannot be deleted |
-| Legacy `/v1/sync` | Read-only bridge serving `groups["default"]` | Records heartbeats, ignores incoming phone policy writes |
+| Device model & casing | `Device{Id, Name}` + `Id` word casing | Applied across Go & Kotlin |
+| Unified Go/JSON/Kotlin schema | 1:1 field & JSON key parity | `Schedule`, `Hardening`, `DnsConfig`, `PendingAction`, `allowLan`, `allowedPackages`, `dns`, `*Ms`, `startMin`/`endMin`, `timestampMs`; `PolicyRepository.migrateLegacyJson()` handles `v1.0.0` device upgrades |
+| Legacy `/v1/sync` & migration | Dropped | Go server exposes clean `/health` + `/v2/*` and starts fresh without `sync_state.json` import; Python `sync-server/` stays running until `v1.1` cutover |

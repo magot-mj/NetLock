@@ -1,0 +1,593 @@
+package policy
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"netlock/server/internal/model"
+	"sort"
+	"strings"
+)
+
+const (
+	minutesPerDay  = 1440
+	minutesPerWeek = 7 * minutesPerDay
+)
+
+type Outcome struct {
+	Status  string               // "applied", "queued", "cancelled", "unchanged"
+	Message string               // Human-readable summary
+	Pending *model.PendingChange // Non-nil when Status == "queued"
+	Events  []model.AuditEvent
+}
+
+func validateSchedule(s model.Schedule) error {
+	if strings.TrimSpace(s.Id) == "" {
+		return errors.New("schedule id cannot be empty")
+	}
+	if strings.TrimSpace(s.Name) == "" {
+		return errors.New("schedule name cannot be blank")
+	}
+	if len(s.DaysOfWeek) == 0 {
+		return errors.New("select at least one day of the week")
+	}
+	for _, d := range s.DaysOfWeek {
+		if d < 1 || d > 7 {
+			return fmt.Errorf("invalid weekday %d (must be 1..7)", d)
+		}
+	}
+	if s.StartMin < 0 || s.StartMin >= minutesPerDay || s.EndMin < 0 || s.EndMin >= minutesPerDay {
+		return errors.New("startMin and endMin must be in 0..1439")
+	}
+	if !s.BlockAllInternet && len(s.BlockedPackages) == 0 {
+		return errors.New("choose blockAllInternet or at least one blocked package")
+	}
+	return nil
+}
+
+// IsScheduleSuperset reports whether updated enforces at least everything old enforces
+// across all 10,080 minutes of the week (including essential-app strictness and blocked packages).
+func IsScheduleSuperset(old, updated model.Schedule) bool {
+	if !old.Enabled {
+		return true
+	}
+	if !updated.Enabled {
+		return false
+	}
+	if old.BlockAllInternet && !updated.BlockAllInternet {
+		return false
+	}
+	if updated.BlockAllInternet && !old.AllowEssentialApps && updated.AllowEssentialApps {
+		return false
+	}
+	if !isStringSuperset(updated.BlockedPackages, old.BlockedPackages) {
+		return false
+	}
+
+	for weekMin := 0; weekMin < minutesPerWeek; weekMin++ {
+		if isActiveAtWeekMin(old, weekMin) && !isActiveAtWeekMin(updated, weekMin) {
+			return false
+		}
+	}
+	return true
+}
+
+func IsHardeningTighteningOrEqual(old, updated model.Hardening) bool {
+	if old.LockVpn && !updated.LockVpn {
+		return false
+	}
+	if old.LockPrivateDns && !updated.LockPrivateDns {
+		return false
+	}
+	if old.LockDateTime && !updated.LockDateTime {
+		return false
+	}
+	if old.BlockSafeBoot && !updated.BlockSafeBoot {
+		return false
+	}
+	if old.BlockAddUser && !updated.BlockAddUser {
+		return false
+	}
+	if old.BlockDebugging && !updated.BlockDebugging {
+		return false
+	}
+	if old.BlockFactoryReset && !updated.BlockFactoryReset {
+		return false
+	}
+	return true
+}
+
+func IsDnsTighteningOrEqual(old, updated model.DnsConfig) bool {
+	if old == updated {
+		return true
+	}
+	switch old.Mode {
+	case model.DnsOff:
+		return updated.Mode == model.DnsSystemDefault || updated.Mode == model.DnsLockedHost
+	case model.DnsSystemDefault:
+		return updated.Mode == model.DnsLockedHost
+	case model.DnsLockedHost:
+		return false
+	default:
+		return false
+	}
+}
+
+// IsGroupPolicyStricterOrEqual reports whether target is at least as strict as current
+// across every policy dimension and every minute of the 7-day week.
+func IsGroupPolicyStricterOrEqual(target, current model.GroupPolicy) bool {
+	if target.DelayMinutes < current.DelayMinutes {
+		return false
+	}
+	if !IsHardeningTighteningOrEqual(current.Hardening, target.Hardening) {
+		return false
+	}
+	if !IsDnsTighteningOrEqual(current.Dns, target.Dns) {
+		return false
+	}
+	if !current.AllowLan && target.AllowLan {
+		return false
+	}
+	if !isStringSuperset(current.AllowedPackages, target.AllowedPackages) {
+		return false
+	}
+
+	for weekMin := 0; weekMin < minutesPerWeek; weekMin++ {
+		curNet, curAllowEss, curApps := effectiveBlockAtWeekMin(current, weekMin)
+		tgtNet, tgtAllowEss, tgtApps := effectiveBlockAtWeekMin(target, weekMin)
+
+		if curNet && !tgtNet {
+			return false
+		}
+		if curNet && !curAllowEss && tgtAllowEss {
+			return false
+		}
+		if !isStringSuperset(tgtApps, curApps) {
+			return false
+		}
+	}
+	return true
+}
+
+func isActiveAtWeekMin(s model.Schedule, weekMin int) bool {
+	if !s.Enabled || len(s.DaysOfWeek) == 0 {
+		return false
+	}
+	dayIndex := weekMin / minutesPerDay
+	minOfDay := weekMin % minutesPerDay
+	today := dayIndex + 1
+	yesterday := ((dayIndex + 6) % 7) + 1
+
+	switch {
+	case s.StartMin == s.EndMin:
+		return containsDay(s.DaysOfWeek, today)
+	case s.StartMin < s.EndMin:
+		return containsDay(s.DaysOfWeek, today) && minOfDay >= s.StartMin && minOfDay < s.EndMin
+	default:
+		return (containsDay(s.DaysOfWeek, today) && minOfDay >= s.StartMin) ||
+			(containsDay(s.DaysOfWeek, yesterday) && minOfDay < s.EndMin)
+	}
+}
+
+func effectiveBlockAtWeekMin(p model.GroupPolicy, weekMin int) (blockNet bool, allowEss bool, apps []string) {
+	allowEss = true
+	seen := map[string]bool{}
+	for _, s := range p.Schedules {
+		if !isActiveAtWeekMin(s, weekMin) {
+			continue
+		}
+		if s.BlockAllInternet {
+			blockNet = true
+			if !s.AllowEssentialApps {
+				allowEss = false
+			}
+		}
+		for _, pkg := range s.BlockedPackages {
+			if !seen[pkg] {
+				seen[pkg] = true
+				apps = append(apps, pkg)
+			}
+		}
+	}
+	return blockNet, allowEss, apps
+}
+
+func isStringSuperset(superset, subset []string) bool {
+	set := make(map[string]bool, len(superset))
+	for _, item := range superset {
+		set[item] = true
+	}
+	for _, item := range subset {
+		if !set[item] {
+			return false
+		}
+	}
+	return true
+}
+
+func normalizePackages(pkgs []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(pkgs))
+	for _, raw := range pkgs {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || seen[trimmed] {
+			continue
+		}
+		seen[trimmed] = true
+		out = append(out, trimmed)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func slicesEqual(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func cancelByDedupKey(group *model.Group, key string, nowMs int64) *model.PendingChange {
+	for i := range group.PendingQueue {
+		if group.PendingQueue[i].DedupKey != key {
+			continue
+		}
+		removed := group.PendingQueue[i]
+		group.PendingQueue = append(group.PendingQueue[:i], group.PendingQueue[i+1:]...)
+		SyncQueueHead(group, nowMs)
+		return &removed
+	}
+	return nil
+}
+
+func enqueueOrUpdate(
+	group *model.Group,
+	actor, actionVerb, dedupKey, summary string,
+	action model.PendingAction,
+	nowMs int64,
+) Outcome {
+	for i := range group.PendingQueue {
+		if group.PendingQueue[i].DedupKey != dedupKey {
+			continue
+		}
+		// Update payload in place without resetting countdown or jumping FIFO position.
+		group.PendingQueue[i].Summary = summary
+		group.PendingQueue[i].Action = action
+		if i == 0 && group.PendingQueue[i].EffectiveAtMs != nil {
+			updatedEff := EffectiveAtMs(group, &group.PendingQueue[i], nowMs)
+			if updatedEff > *group.PendingQueue[i].EffectiveAtMs {
+				group.PendingQueue[i].EffectiveAtMs = &updatedEff
+			}
+		}
+		SyncQueueHead(group, nowMs)
+		itemCopy := group.PendingQueue[i]
+		return Outcome{
+			Status:  "queued",
+			Message: "Updated queued change: " + summary,
+			Pending: &itemCopy,
+			Events: []model.AuditEvent{{
+				TimestampMs: nowMs,
+				Actor:       actor,
+				GroupId:     group.Id,
+				Action:      actionVerb,
+				Outcome:     "queued",
+				Detail:      summary,
+			}},
+		}
+	}
+
+	item := model.PendingChange{
+		Id:          newPendingId(),
+		Summary:     summary,
+		DedupKey:    dedupKey,
+		Status:      model.PendingStatusQueued,
+		CreatedAtMs: nowMs,
+		Action:      action,
+	}
+	group.PendingQueue = append(group.PendingQueue, item)
+	SyncQueueHead(group, nowMs)
+	stored := group.PendingQueue[len(group.PendingQueue)-1]
+
+	return Outcome{
+		Status:  "queued",
+		Message: "Queued: " + summary,
+		Pending: &stored,
+		Events: []model.AuditEvent{{
+			TimestampMs: nowMs,
+			Actor:       actor,
+			GroupId:     group.Id,
+			Action:      actionVerb,
+			Outcome:     "queued",
+			Detail:      summary,
+		}},
+	}
+}
+
+func newPendingId() string {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return "p-" + hex.EncodeToString(b[:])
+}
+
+func applyImmediate(
+	state *model.ServerState,
+	group *model.Group,
+	actor, actionVerb, dedupKey, msg string,
+	nowMs int64,
+) Outcome {
+	var events []model.AuditEvent
+	if dedupKey != "" {
+		if cancelled := cancelByDedupKey(group, dedupKey, nowMs); cancelled != nil {
+			events = append(events, model.AuditEvent{
+				TimestampMs: nowMs,
+				Actor:       actor,
+				GroupId:     group.Id,
+				Action:      actionVerb,
+				Outcome:     "cancelled",
+				Detail:      "Superseded pending change: " + cancelled.Summary,
+			})
+		}
+	}
+	group.Revision++
+	state.Revision++
+	events = append(events, model.AuditEvent{
+		TimestampMs: nowMs,
+		Actor:       actor,
+		GroupId:     group.Id,
+		Action:      actionVerb,
+		Outcome:     "applied",
+		Detail:      msg,
+	})
+	return Outcome{Status: "applied", Message: msg, Events: events}
+}
+
+func RequestDelayChange(state *model.ServerState, group *model.Group, newDelay int, actor string, nowMs int64) (Outcome, error) {
+	if newDelay < model.MinDelayMinutes {
+		return Outcome{}, errors.New("delayMinutes cannot be negative")
+	}
+	oldDelay := group.Policy.DelayMinutes
+	if newDelay == oldDelay {
+		return Outcome{Status: "unchanged", Message: fmt.Sprintf("Delay is already %dm", newDelay)}, nil
+	}
+	if newDelay > oldDelay || oldDelay == 0 {
+		group.Policy.DelayMinutes = newDelay
+		msg := fmt.Sprintf("Delay set to %dm", newDelay)
+		return applyImmediate(state, group, actor, "delay_set", "delay", msg, nowMs), nil
+	}
+
+	summary := fmt.Sprintf("Reduce delay %dm -> %dm", oldDelay, newDelay)
+	action := model.PendingAction{Type: model.ActionDecreaseDelay, NewDelayMinutes: &newDelay}
+	return enqueueOrUpdate(group, actor, "delay_set", "delay", summary, action, nowMs), nil
+}
+
+func RequestScheduleUpsert(state *model.ServerState, group *model.Group, raw model.Schedule, actor string, nowMs int64) (Outcome, error) {
+	if err := validateSchedule(raw); err != nil {
+		return Outcome{}, err
+	}
+	s := raw.Clone()
+	s.BlockedPackages = normalizePackages(s.BlockedPackages)
+	s.UpdatedAtMs = nowMs
+
+	old, exists := group.Policy.Schedules[s.Id]
+	if !exists || IsScheduleSuperset(old, s) || group.Policy.DelayMinutes == 0 {
+		group.Policy.Schedules[s.Id] = s
+		verb := "schedule_add"
+		if exists {
+			verb = "schedule_update"
+		}
+		return applyImmediate(state, group, actor, verb, "schedule:"+s.Id, "Saved schedule "+s.Name, nowMs), nil
+	}
+
+	summary := fmt.Sprintf("Loosen schedule '%s'", s.Name)
+	action := model.PendingAction{Type: model.ActionLoosenSchedule, UpdatedSchedule: &s}
+	return enqueueOrUpdate(group, actor, "schedule_loosen", "schedule:"+s.Id, summary, action, nowMs), nil
+}
+
+func RequestScheduleDisable(state *model.ServerState, group *model.Group, schedId, actor string, nowMs int64) (Outcome, error) {
+	sched, ok := group.Policy.Schedules[schedId]
+	if !ok {
+		return Outcome{}, errors.New("schedule not found")
+	}
+	if !sched.Enabled {
+		return Outcome{Status: "unchanged", Message: "Schedule already disabled"}, nil
+	}
+	if group.Policy.DelayMinutes == 0 {
+		sched.Enabled = false
+		sched.UpdatedAtMs = nowMs
+		group.Policy.Schedules[schedId] = sched
+		return applyImmediate(state, group, actor, "schedule_disable", "schedule:"+schedId, "Disabled schedule "+sched.Name, nowMs), nil
+	}
+
+	idCopy := schedId
+	summary := fmt.Sprintf("Disable schedule '%s'", sched.Name)
+	action := model.PendingAction{Type: model.ActionDisableSchedule, ScheduleId: &idCopy}
+	return enqueueOrUpdate(group, actor, "schedule_disable", "schedule:"+schedId, summary, action, nowMs), nil
+}
+
+func RequestScheduleDelete(state *model.ServerState, group *model.Group, schedId, actor string, nowMs int64) (Outcome, error) {
+	sched, ok := group.Policy.Schedules[schedId]
+	if !ok {
+		return Outcome{}, errors.New("schedule not found")
+	}
+	if !sched.Enabled || group.Policy.DelayMinutes == 0 {
+		delete(group.Policy.Schedules, schedId)
+		return applyImmediate(state, group, actor, "schedule_delete", "schedule:"+schedId, "Deleted schedule "+sched.Name, nowMs), nil
+	}
+
+	idCopy := schedId
+	summary := fmt.Sprintf("Delete schedule '%s'", sched.Name)
+	action := model.PendingAction{Type: model.ActionDeleteSchedule, ScheduleId: &idCopy}
+	return enqueueOrUpdate(group, actor, "schedule_delete", "schedule:"+schedId, summary, action, nowMs), nil
+}
+
+func RequestHardeningChange(state *model.ServerState, group *model.Group, updated model.Hardening, actor string, nowMs int64) Outcome {
+	if group.Policy.Hardening == updated {
+		return Outcome{Status: "unchanged", Message: "Hardening unchanged"}
+	}
+	if IsHardeningTighteningOrEqual(group.Policy.Hardening, updated) || group.Policy.DelayMinutes == 0 {
+		group.Policy.Hardening = updated
+		return applyImmediate(state, group, actor, "hardening_set", "hardening", "Updated hardening", nowMs)
+	}
+
+	hCopy := updated
+	action := model.PendingAction{Type: model.ActionLoosenHardening, UpdatedHardening: &hCopy}
+	return enqueueOrUpdate(group, actor, "hardening_set", "hardening", "Loosen hardening settings", action, nowMs)
+}
+
+func RequestDnsChange(state *model.ServerState, group *model.Group, raw model.DnsConfig, actor string, nowMs int64) (Outcome, error) {
+	cfg := raw
+	switch cfg.Mode {
+	case model.DnsSystemDefault, model.DnsOff:
+		cfg.Hostname = ""
+	case model.DnsLockedHost:
+		cfg.Hostname = strings.TrimSpace(cfg.Hostname)
+		if cfg.Hostname == "" {
+			return Outcome{}, errors.New("LOCKED_HOST requires a non-empty hostname")
+		}
+	default:
+		return Outcome{}, fmt.Errorf("invalid dns mode %q", cfg.Mode)
+	}
+
+	if group.Policy.Dns == cfg {
+		return Outcome{Status: "unchanged", Message: "DNS unchanged"}, nil
+	}
+	if IsDnsTighteningOrEqual(group.Policy.Dns, cfg) || group.Policy.DelayMinutes == 0 {
+		group.Policy.Dns = cfg
+		return applyImmediate(state, group, actor, "dns_set", "dns", fmt.Sprintf("Set DNS to %s", cfg.Mode), nowMs), nil
+	}
+
+	dCopy := cfg
+	summary := fmt.Sprintf("Change DNS %s -> %s", group.Policy.Dns.Mode, cfg.Mode)
+	action := model.PendingAction{Type: model.ActionLoosenDns, UpdatedDns: &dCopy}
+	return enqueueOrUpdate(group, actor, "dns_set", "dns", summary, action, nowMs), nil
+}
+
+func RequestAllowedAppsChange(state *model.ServerState, group *model.Group, mode string, rawPkgs []string, actor string, nowMs int64) (Outcome, error) {
+	current := normalizePackages(group.Policy.AllowedPackages)
+	input := normalizePackages(rawPkgs)
+	var target []string
+
+	switch mode {
+	case "replace":
+		target = input
+	case "add":
+		target = normalizePackages(append(cloneList(current), input...))
+	case "remove":
+		removeSet := make(map[string]bool, len(input))
+		for _, p := range input {
+			removeSet[p] = true
+		}
+		target = make([]string, 0, len(current))
+		for _, p := range current {
+			if !removeSet[p] {
+				target = append(target, p)
+			}
+		}
+	default:
+		return Outcome{}, fmt.Errorf("invalid apps mode %q (use replace, add, or remove)", mode)
+	}
+
+	if slicesEqual(current, target) {
+		return Outcome{Status: "unchanged", Message: "Allowed apps unchanged"}, nil
+	}
+
+	// Any removals tighten immediately; only additions wait behind delay.
+	if isStringSuperset(current, target) || group.Policy.DelayMinutes == 0 {
+		group.Policy.AllowedPackages = target
+		msg := fmt.Sprintf("Updated allowed apps (%d total)", len(target))
+		return applyImmediate(state, group, actor, "apps_set", "allowed_apps", msg, nowMs), nil
+	}
+
+	// Apply any removals now before queueing the additions.
+	targetSet := make(map[string]bool, len(target))
+	for _, p := range target {
+		targetSet[p] = true
+	}
+	tightenedNow := make([]string, 0, len(current))
+	for _, p := range current {
+		if targetSet[p] {
+			tightenedNow = append(tightenedNow, p)
+		}
+	}
+	if !slicesEqual(current, tightenedNow) {
+		group.Policy.AllowedPackages = tightenedNow
+		group.Revision++
+		state.Revision++
+	}
+
+	summary := fmt.Sprintf("Allow new essential internet app(s) (%d total)", len(target))
+	action := model.PendingAction{Type: model.ActionLoosenAllowedApps, UpdatedPackages: target}
+	return enqueueOrUpdate(group, actor, "apps_set", "allowed_apps", summary, action, nowMs), nil
+}
+
+func RequestLanChange(state *model.ServerState, group *model.Group, allowLan bool, actor string, nowMs int64) Outcome {
+	if group.Policy.AllowLan == allowLan {
+		return Outcome{Status: "unchanged", Message: "LAN setting unchanged"}
+	}
+	if !allowLan || group.Policy.DelayMinutes == 0 {
+		group.Policy.AllowLan = allowLan
+		return applyImmediate(state, group, actor, "lan_set", "lan", "Disabled LAN access during internet locks", nowMs)
+	}
+
+	val := true
+	action := model.PendingAction{Type: model.ActionLoosenLan, AllowLan: &val}
+	return enqueueOrUpdate(group, actor, "lan_set", "lan", "Allow local network (LAN) during internet locks", action, nowMs)
+}
+
+func RequestDeviceGroupMove(state *model.ServerState, dev *model.Device, targetGroupId, actor string, nowMs int64) (Outcome, error) {
+	target, ok := state.Groups[targetGroupId]
+	if !ok {
+		return Outcome{}, fmt.Errorf("target group %q not found", targetGroupId)
+	}
+	current, ok := state.Groups[dev.GroupId]
+	if !ok {
+		current = state.Groups[model.DefaultGroupId]
+	}
+
+	dedupKey := "device_group:" + dev.Id
+	if dev.GroupId == targetGroupId {
+		if cancelled := cancelByDedupKey(current, dedupKey, nowMs); cancelled != nil {
+			return Outcome{
+				Status:  "cancelled",
+				Message: "Cancelled pending move out of " + targetGroupId,
+				Events: []model.AuditEvent{{
+					TimestampMs: nowMs,
+					Actor:       actor,
+					GroupId:     current.Id,
+					Action:      "device_assign",
+					Outcome:     "cancelled",
+					Detail:      cancelled.Summary,
+				}},
+			}, nil
+		}
+		return Outcome{Status: "unchanged", Message: "Device already in group " + targetGroupId}, nil
+	}
+
+	if IsGroupPolicyStricterOrEqual(target.Policy, current.Policy) {
+		dev.GroupId = targetGroupId
+		msg := fmt.Sprintf("Moved device %s to %s", dev.Name, targetGroupId)
+		return applyImmediate(state, current, actor, "device_assign", dedupKey, msg, nowMs), nil
+	}
+
+	devIdCopy := dev.Id
+	targetCopy := targetGroupId
+	summary := fmt.Sprintf("Move device '%s' (%s -> %s)", dev.Name, current.Id, targetGroupId)
+	action := model.PendingAction{
+		Type:          model.ActionLoosenDeviceGroup,
+		DeviceId:      &devIdCopy,
+		TargetGroupId: &targetCopy,
+	}
+	return enqueueOrUpdate(current, actor, "device_assign", dedupKey, summary, action, nowMs), nil
+}
+
+func cloneList(src []string) []string {
+	dst := make([]string, len(src))
+	copy(dst, src)
+	return dst
+}

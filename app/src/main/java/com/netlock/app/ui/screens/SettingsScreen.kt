@@ -55,10 +55,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.netlock.app.BuildConfig
 import com.netlock.app.domain.DelayClassifier
-import com.netlock.app.model.HardeningConfig
+import com.netlock.app.model.DnsConfig
+import com.netlock.app.model.DnsMode
+import com.netlock.app.model.Hardening
 import com.netlock.app.model.PolicyScope
-import com.netlock.app.model.PrivateDnsConfig
-import com.netlock.app.model.PrivateDnsMode
 import com.netlock.app.model.ScopedSetting
 import com.netlock.app.ui.NetLockUiState
 
@@ -66,8 +66,8 @@ import com.netlock.app.ui.NetLockUiState
 @Composable
 fun SettingsScreen(
     uiState: NetLockUiState,
-    onUpdateHardening: (HardeningConfig) -> Unit,
-    onUpdatePrivateDns: (PrivateDnsConfig) -> Unit,
+    onUpdateHardening: (Hardening) -> Unit,
+    onUpdatePrivateDns: (DnsConfig) -> Unit,
     onUpdateAllowedInternetApps: (Set<String>) -> Unit,
     onChangeSettingScope: (ScopedSetting, PolicyScope) -> Unit,
     onUpdateSyncConfig: (Boolean, String, String, String) -> Unit,
@@ -79,7 +79,7 @@ fun SettingsScreen(
 ) {
     val context = LocalContext.current
     val hardening = uiState.policy.hardening
-    val savedDns = uiState.policy.privateDns
+    val savedDns = uiState.policy.dns
     val savedSync = uiState.policy.syncConfig
 
     var dnsMode by remember(savedDns) { mutableStateOf(savedDns.mode) }
@@ -234,7 +234,7 @@ fun SettingsScreen(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "${uiState.policy.allowedInternetPackages.size} allowed",
+                        text = "${uiState.policy.allowedPackages.size} allowed",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -345,23 +345,23 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     FilterChip(
-                        selected = dnsMode == PrivateDnsMode.SYSTEM_DEFAULT,
-                        onClick = { dnsMode = PrivateDnsMode.SYSTEM_DEFAULT },
+                        selected = dnsMode == DnsMode.SYSTEM_DEFAULT,
+                        onClick = { dnsMode = DnsMode.SYSTEM_DEFAULT },
                         label = { Text("Default") }
                     )
                     FilterChip(
-                        selected = dnsMode == PrivateDnsMode.OFF,
-                        onClick = { dnsMode = PrivateDnsMode.OFF },
+                        selected = dnsMode == DnsMode.OFF,
+                        onClick = { dnsMode = DnsMode.OFF },
                         label = { Text("Off") }
                     )
                     FilterChip(
-                        selected = dnsMode == PrivateDnsMode.LOCKED_HOST,
-                        onClick = { dnsMode = PrivateDnsMode.LOCKED_HOST },
+                        selected = dnsMode == DnsMode.LOCKED_HOST,
+                        onClick = { dnsMode = DnsMode.LOCKED_HOST },
                         label = { Text("Custom") }
                     )
                 }
 
-                if (dnsMode == PrivateDnsMode.LOCKED_HOST) {
+                if (dnsMode == DnsMode.LOCKED_HOST) {
                     OutlinedTextField(
                         value = dnsHost,
                         onValueChange = { dnsHost = it },
@@ -373,10 +373,10 @@ fun SettingsScreen(
 
                 Button(
                     onClick = {
-                        onUpdatePrivateDns(PrivateDnsConfig(mode = dnsMode, hostname = dnsHost))
+                        onUpdatePrivateDns(DnsConfig(mode = dnsMode, hostname = dnsHost))
                     },
                     enabled = dnsMode != savedDns.mode ||
-                        (dnsMode == PrivateDnsMode.LOCKED_HOST && dnsHost.trim() != savedDns.hostname),
+                        (dnsMode == DnsMode.LOCKED_HOST && dnsHost.trim() != savedDns.hostname),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text("Save")
@@ -479,7 +479,7 @@ fun SettingsScreen(
     if (showEssentialAppsPicker) {
         AppPickerDialog(
             apps = uiState.installedApps,
-            selected = uiState.policy.allowedInternetPackages,
+            selected = uiState.policy.allowedPackages,
             title = "Essential Apps",
             onDismiss = { showEssentialAppsPicker = false },
             onConfirm = {

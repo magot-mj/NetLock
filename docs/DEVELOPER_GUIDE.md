@@ -6,7 +6,7 @@ Technical reference for building, testing, debugging, and extending **NetLock** 
 
 ## 1. Tech Stack & Project Layout
 
-### Toolchain & Dependencies ([gradle/libs.versions.toml](file:///C:/Users/magot/AndroidProjects/netlock/gradle/libs.versions.toml), [app/build.gradle.kts](file:///C:/Users/magot/AndroidProjects/netlock/app/build.gradle.kts))
+### Toolchain & Dependencies ([gradle/libs.versions.toml](../gradle/libs.versions.toml), [app/build.gradle.kts](../app/build.gradle.kts))
 - **Android SDK**: `compileSdk = 35`, `targetSdk = 35`, `minSdk = 29` (Android 10 / One UI 2+)
 - **JVM / Kotlin / AGP / Gradle**: JVM bytecode target 17 (host OpenJDK 25), Kotlin `2.2.10`, Android Gradle Plugin `9.5.3`, Gradle `9.6.0`
 - **UI**: Jetpack Compose (BOM `2024.11.00`), Material 3, `material-icons-extended`
@@ -88,8 +88,8 @@ All state changes converge on `PolicyEnforcer.reconcile(context)`, which holds a
 
 ### A. Persistence & Schema Compatibility (`PolicyRepository`, `PolicyModels`)
 - `PolicyRepository` uses `context.createDeviceProtectedStorageContext()` and writes `netlock_policy.json` atomically via `.tmp` write + `renameTo()` (with `copyTo()` fallback). Using Device Protected Storage ensures `ReconcileReceiver` (`LOCKED_BOOT_COMPLETED`) and `BlackholeVpnService` (`directBootAware="true"`) can enforce an active Kill Switch or morning blackout immediately after reboot before the user unlocks the lock screen.
-- `Json` is configured with `ignoreUnknownKeys = true` and `encodeDefaults = true`. All newly added fields in `NetLockPolicy`, `BlackoutSchedule`, and `PendingChange` have explicit default values so existing serialized files upgrade cleanly.
-- `PendingChangeAction` is a `@Serializable sealed interface` with explicit `@SerialName` tags (`decrease_delay`, `delete_schedule`, `disable_schedule`, `loosen_schedule`, `loosen_hardening`, `loosen_private_dns`, `loosen_policy_scope`, `release_device_owner`). Keep these names stable to preserve backward compatibility across APK upgrades and sync payloads.
+- `Json` is configured with `ignoreUnknownKeys = true` and `encodeDefaults = true`. `PolicyRepository.migrateLegacyJson()` upgrades persisted `v1.0.0` keys (`startMinuteOfDay`, `privateDns`, `allowedInternetPackages`, `loosen_private_dns`, etc.) cleanly to the unified schema (`Schedule`, `Hardening`, `DnsConfig`, `PendingChange`, `PendingAction`), and all new fields have explicit defaults.
+- `PendingAction` is a `@Serializable sealed interface` with explicit `@SerialName` tags (`decrease_delay`, `delete_schedule`, `disable_schedule`, `loosen_schedule`, `loosen_hardening`, `loosen_dns`, `loosen_allowed_apps`, `loosen_policy_scope`, `release_device_owner`). Keep these names aligned 1:1 with the Go server (`server/internal/model/policy.go`) across APK upgrades and sync payloads.
 
 ### B. Pure Domain Engine (`PolicyEvaluator`, `DelayClassifier`)
 All time-dependent and policy-classification logic lives in `domain/` with zero Android imports (`ClockSnapshot` supplies `epochMs`, `elapsedMs`, `bootCount`, and `zoneId`):
@@ -119,10 +119,11 @@ Key Android 10–15 (`minSdk 29`, `compileSdk 35`) API constraints implemented i
 - Uses `ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED` on API 34+.
 - Establishes a blocking TUN interface (`10.255.255.1/32`, `fd00:dead:beef::1/128`, routes `0.0.0.0/0` & `::/0`, sinkhole DNS `10.255.255.2` & `fd00:dead:beef::2`) and drains packets on a daemon `Thread` (`32 KB` buffer).
 
-### E. Tailscale Sync Protocol & Security (`SyncMergeEngine`, `TailscaleSyncClient`, `netlock_sync_server.py`)
+### E. Tailscale Sync Protocol & Security (`SyncMergeEngine`, `TailscaleSyncClient`, `sync-server/` → `server/`)
+> **Upcoming Go Server Migration:** See [SERVER_DESIGN.md](SERVER_DESIGN.md) for the v2 Server-Authoritative Group Master (`netlock/server/`) currently in implementation. Until Android `v1.1` cuts over to `/v2/device/*`, the existing Python sync server below remains live for `v1.0.0`.
 - **Manifest & Transport**: `AndroidManifest.xml` grants `INTERNET` and `ACCESS_NETWORK_STATE` and points to `res/xml/network_security_config.xml` (`cleartextTrafficPermitted="true"`), allowing direct HTTP over WireGuard-encrypted Tailscale CGNAT IPs (`100.x.y.z`) as well as HTTPS.
-- **Server Endpoints** (`sync-server/netlock_sync_server.py`):
-  - `GET /health` → `{"ok": true, "serverTimeEpochMs": ..., "revision": ...}`
+- **Current Legacy Server Endpoints** (`sync-server/netlock_sync_server.py`):
+  - `GET /health` → `{"ok": true, "serverTimeMs": ..., "revision": ...}` (v1.0.0 Python server uses `"serverTimeEpochMs"`)
   - `GET /v1/sync` → returns current `SyncedPolicyBundle`
   - `POST /v1/sync` → accepts `SyncPushPayload`, merges under a `threading.Lock()`, persists atomically to `data/sync_state.json`, returns merged `SyncedPolicyBundle`.
   - Auth: Defaults to `--auth-mode tailnet` (trusts loopback and Tailscale IPv4 `100.64.0.0/10` / IPv6 `fd7a:115c:a1e0::/48` peers automatically without a token); `--auth-mode token` enforces `Authorization: Bearer <token>` via `hmac.compare_digest`.
@@ -133,8 +134,8 @@ Key Android 10–15 (`minSdk 29`, `compileSdk 35`) API constraints implemented i
 ## 4. Build, Test, and Debug Workflow
 
 ### Build APK & Run Android JVM Tests
-```powershell
-.\gradlew.bat assembleDebug assembleRelease testDebugUnitTest --no-daemon
+```bash
+./gradlew assembleDebug assembleRelease testDebugUnitTest --no-daemon
 ```
 - Debug APK (`testOnly="true"`, `1m` default/min delay): `app/build/outputs/apk/debug/app-debug.apk`
 - Release APK (`testOnly="false"`, `60m` default / `15m` min delay, R8 minified): `app/build/outputs/apk/release/app-release.apk` (or `app-release-unsigned.apk` when `keystore.properties` is absent).
@@ -142,9 +143,13 @@ Key Android 10–15 (`minSdk 29`, `compileSdk 35`) API constraints implemented i
 - Test suites (`testDebugUnitTest`): `PolicyEvaluatorTest` (8 tests), `DelayClassifierTest` (8 tests), `SyncMergeEngineTest` (4 tests).
 
 ### Run Sync Server Tests & Local Server
-```powershell
-python -m unittest discover -s 'C:\Users\magot\AndroidProjects\netlock\sync-server' -v
-python 'C:\Users\magot\AndroidProjects\netlock\sync-server\netlock_sync_server.py'
+```bash
+python3 -m unittest discover -s sync-server -v
+python3 sync-server/netlock_sync_server.py
+```
+For the Go `netlock/server/` suite (in progress per [SERVER_DESIGN.md](SERVER_DESIGN.md)):
+```bash
+cd server && go vet ./... && go test -v ./...
 ```
 
 ### Useful ADB Diagnostics
@@ -160,12 +165,12 @@ adb shell dumpsys account | Select-String "Accounts:"
 
 ## 5. Extending NetLock Safely
 
-1. **Adding a new `PendingChangeAction`**:
-   - Add a `@Serializable @SerialName("...")` subclass in [PolicyModels.kt](file:///C:/Users/magot/AndroidProjects/netlock/app/src/main/java/com/netlock/app/model/PolicyModels.kt).
+1. **Adding a new `PendingAction`**:
+   - Add a `@Serializable @SerialName("...")` subclass in [PolicyModels.kt](../app/src/main/java/com/netlock/app/model/PolicyModels.kt) and matching `PendingActionType` / fields in [policy.go](../server/internal/model/policy.go).
    - Handle maturation in `PolicyEvaluator.applyMaturedAction()`.
    - Add classification logic in `DelayClassifier`.
    - Add sync handling (or explicit exclusion) in `SyncMergeEngine` (`buildPushPayload`, `intentAppliesLocally`, `dedupKeyForAction`).
 2. **Adding a new `UserManager` restriction**:
-   - Add the boolean field (with a default!) to `HardeningConfig`.
+   - Add the boolean field (with a default!) to `Hardening`.
    - Enforce it in `DpcController.applyHardening()` **and** append the constant to `DpcController.MANAGED_RESTRICTIONS` so `releaseDeviceOwnerCleanly()` always clears it.
    - Update the loosening check in `DelayClassifier.requestHardeningChange()` and tightening merge in `SyncMergeEngine.mergeTightenedHardening()`.

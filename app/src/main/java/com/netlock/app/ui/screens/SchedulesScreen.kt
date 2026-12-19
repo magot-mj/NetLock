@@ -56,8 +56,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
 import com.netlock.app.domain.DelayClassifier
-import com.netlock.app.model.BlackoutSchedule
 import com.netlock.app.model.PolicyScope
+import com.netlock.app.model.Schedule
 import com.netlock.app.ui.InstalledAppItem
 import com.netlock.app.ui.NetLockUiState
 import java.util.UUID
@@ -85,12 +85,12 @@ private val DAY_SHORT_NAMES = mapOf(
 @Composable
 fun SchedulesScreen(
     uiState: NetLockUiState,
-    onSaveSchedule: (BlackoutSchedule, isNew: Boolean) -> Unit,
+    onSaveSchedule: (Schedule, isNew: Boolean) -> Unit,
     onToggleSchedule: (String, Boolean) -> Unit,
     onDeleteSchedule: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var editingSchedule by remember { mutableStateOf<BlackoutSchedule?>(null) }
+    var editingSchedule by remember { mutableStateOf<Schedule?>(null) }
     var editingIsNew by remember { mutableStateOf(false) }
 
     val activeIds = uiState.evaluation?.activeScheduleIds ?: emptySet()
@@ -138,13 +138,13 @@ fun SchedulesScreen(
 
         FloatingActionButton(
             onClick = {
-                editingSchedule = BlackoutSchedule(
+                editingSchedule = Schedule(
                     id = UUID.randomUUID().toString(),
                     name = "Bedtime Lock",
                     enabled = true,
                     daysOfWeek = setOf(1, 2, 3, 4, 5, 6, 7),
-                    startMinuteOfDay = 22 * 60 + 30,
-                    endMinuteOfDay = 7 * 60,
+                    startMin = 22 * 60 + 30,
+                    endMin = 7 * 60,
                     blockAllInternet = true,
                     blockedPackages = emptySet()
                 )
@@ -177,7 +177,7 @@ fun SchedulesScreen(
 
 @Composable
 private fun ScheduleCard(
-    schedule: BlackoutSchedule,
+    schedule: Schedule,
     isActiveNow: Boolean,
     delayMinutes: Int,
     onToggle: (Boolean) -> Unit,
@@ -213,7 +213,7 @@ private fun ScheduleCard(
                         }
                     }
                     Text(
-                        text = formatWindow(schedule.startMinuteOfDay, schedule.endMinuteOfDay),
+                        text = formatWindow(schedule.startMin, schedule.endMin),
                         style = MaterialTheme.typography.bodyLarge,
                         fontWeight = FontWeight.Medium
                     )
@@ -264,17 +264,17 @@ private fun ScheduleCard(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ScheduleEditorDialog(
-    initial: BlackoutSchedule,
-    original: BlackoutSchedule?,
+    initial: Schedule,
+    original: Schedule?,
     delayMinutes: Int,
     installedApps: List<InstalledAppItem>,
     onDismiss: () -> Unit,
-    onSave: (BlackoutSchedule) -> Unit
+    onSave: (Schedule) -> Unit
 ) {
     var name by remember { mutableStateOf(initial.name) }
     var days by remember { mutableStateOf(initial.daysOfWeek) }
-    var startMin by remember { mutableIntStateOf(initial.startMinuteOfDay) }
-    var endMin by remember { mutableIntStateOf(initial.endMinuteOfDay) }
+    var startMin by remember { mutableIntStateOf(initial.startMin) }
+    var endMin by remember { mutableIntStateOf(initial.endMin) }
     var blockAllInternet by remember { mutableStateOf(initial.blockAllInternet) }
     var blockedPackages by remember { mutableStateOf(initial.blockedPackages) }
     var scope by remember { mutableStateOf(initial.scope) }
@@ -283,8 +283,8 @@ private fun ScheduleEditorDialog(
     val draft = initial.copy(
         name = name.trim(),
         daysOfWeek = days,
-        startMinuteOfDay = startMin,
-        endMinuteOfDay = endMin,
+        startMin = startMin,
+        endMin = endMin,
         blockAllInternet = blockAllInternet,
         blockedPackages = blockedPackages,
         scope = scope

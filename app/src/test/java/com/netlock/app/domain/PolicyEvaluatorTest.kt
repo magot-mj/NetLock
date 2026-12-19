@@ -1,11 +1,11 @@
 package com.netlock.app.domain
 
-import com.netlock.app.model.BlackoutSchedule
 import com.netlock.app.model.ClockSnapshot
 import com.netlock.app.model.KillSwitchState
 import com.netlock.app.model.NetLockPolicy
+import com.netlock.app.model.PendingAction
 import com.netlock.app.model.PendingChange
-import com.netlock.app.model.PendingChangeAction
+import com.netlock.app.model.Schedule
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -26,13 +26,13 @@ class PolicyEvaluatorTest {
     @Test
     fun `same-day schedule is inclusive at start and exclusive at end`() {
         // 2026-12-14 is Monday (ISO 1)
-        val schedule = BlackoutSchedule(
+        val schedule = Schedule(
             id = "work",
             name = "Focus",
             enabled = true,
             daysOfWeek = setOf(1),
-            startMinuteOfDay = 9 * 60,
-            endMinuteOfDay = 17 * 60
+            startMin = 9 * 60,
+            endMin = 17 * 60
         )
 
         assertFalse(PolicyEvaluator.isScheduleActive(schedule, zdt(2026, 12, 14, 8, 59)))
@@ -45,13 +45,13 @@ class PolicyEvaluatorTest {
     @Test
     fun `overnight schedule spans from Monday evening to Tuesday morning`() {
         // Monday 22:30 -> Tuesday 07:00
-        val schedule = BlackoutSchedule(
+        val schedule = Schedule(
             id = "bedtime",
             name = "Bedtime",
             enabled = true,
             daysOfWeek = setOf(1),
-            startMinuteOfDay = 22 * 60 + 30,
-            endMinuteOfDay = 7 * 60
+            startMin = 22 * 60 + 30,
+            endMin = 7 * 60
         )
 
         assertFalse(PolicyEvaluator.isScheduleActive(schedule, zdt(2026, 12, 14, 6, 0)))
@@ -65,13 +65,13 @@ class PolicyEvaluatorTest {
 
     @Test
     fun `24h schedule when start equals end covers entire selected day`() {
-        val schedule = BlackoutSchedule(
+        val schedule = Schedule(
             id = "full-sun",
             name = "Offline Sunday",
             enabled = true,
             daysOfWeek = setOf(7),
-            startMinuteOfDay = 0,
-            endMinuteOfDay = 0
+            startMin = 0,
+            endMin = 0
         )
 
         // 2026-12-13 is Sunday (ISO 7), 2026-12-14 is Monday (ISO 1)
@@ -143,13 +143,13 @@ class PolicyEvaluatorTest {
     @Test
     fun `matured pending changes apply in order and ReleaseDeviceOwner unlocks flag`() {
         val t0 = zdt(2026, 12, 14, 10, 0).toInstant().toEpochMilli()
-        val schedule = BlackoutSchedule(
+        val schedule = Schedule(
             id = "s1",
             name = "Morning",
             enabled = true,
             daysOfWeek = setOf(1),
-            startMinuteOfDay = 8 * 60,
-            endMinuteOfDay = 12 * 60
+            startMin = 8 * 60,
+            endMin = 12 * 60
         )
         val policy = NetLockPolicy(
             delayMinutes = 60,
@@ -158,32 +158,32 @@ class PolicyEvaluatorTest {
                 PendingChange(
                     id = "c1",
                     summary = "Decrease delay",
-                    createdAtEpochMs = t0,
-                    effectiveAtEpochMs = t0 + 3_600_000L,
+                    createdAtMs = t0,
+                    effectiveAtMs = t0 + 3_600_000L,
                     durationMs = 3_600_000L,
                     createdAtElapsedMs = 10_000L,
                     bootCount = 1,
-                    action = PendingChangeAction.DecreaseDelay(15)
+                    action = PendingAction.DecreaseDelay(15)
                 ),
                 PendingChange(
                     id = "c2",
                     summary = "Delete s1",
-                    createdAtEpochMs = t0 + 1_000L,
-                    effectiveAtEpochMs = t0 + 3_601_000L,
+                    createdAtMs = t0 + 1_000L,
+                    effectiveAtMs = t0 + 3_601_000L,
                     durationMs = 3_600_000L,
                     createdAtElapsedMs = 11_000L,
                     bootCount = 1,
-                    action = PendingChangeAction.DeleteSchedule("s1")
+                    action = PendingAction.DeleteSchedule("s1")
                 ),
                 PendingChange(
                     id = "c3",
                     summary = "Release DPC",
-                    createdAtEpochMs = t0 + 2_000L,
-                    effectiveAtEpochMs = t0 + 3_602_000L,
+                    createdAtMs = t0 + 2_000L,
+                    effectiveAtMs = t0 + 3_602_000L,
                     durationMs = 3_600_000L,
                     createdAtElapsedMs = 12_000L,
                     bootCount = 1,
-                    action = PendingChangeAction.ReleaseDeviceOwner
+                    action = PendingAction.ReleaseDeviceOwner
                 )
             )
         )
@@ -220,13 +220,13 @@ class PolicyEvaluatorTest {
                 bootCount = 2
             ),
             schedules = listOf(
-                BlackoutSchedule(
+                Schedule(
                     id = "night",
                     name = "Night",
                     enabled = true,
                     daysOfWeek = setOf(1),
-                    startMinuteOfDay = 22 * 60,
-                    endMinuteOfDay = 23 * 60
+                    startMin = 22 * 60,
+                    endMin = 23 * 60
                 )
             )
         )
@@ -238,7 +238,7 @@ class PolicyEvaluatorTest {
     }
 
     @Test
-    fun `strict kill switch overrides allowedInternetPackages while allowEssentialApps passes them through`() {
+    fun `strict kill switch overrides allowedPackages while allowEssentialApps passes them through`() {
         val nowZdt = zdt(2026, 12, 14, 22, 30)
         val nowEpoch = nowZdt.toInstant().toEpochMilli()
         val clock = ClockSnapshot(nowEpoch, 100_000L, 1, utc)
@@ -246,15 +246,15 @@ class PolicyEvaluatorTest {
 
         // Schedule active -> essential apps allowed
         val schedOnlyPolicy = NetLockPolicy(
-            allowedInternetPackages = essential,
+            allowedPackages = essential,
             schedules = listOf(
-                BlackoutSchedule(
+                Schedule(
                     id = "night",
                     name = "Night",
                     enabled = true,
                     daysOfWeek = setOf(1),
-                    startMinuteOfDay = 22 * 60,
-                    endMinuteOfDay = 23 * 60,
+                    startMin = 22 * 60,
+                    endMin = 23 * 60,
                     blockAllInternet = true
                 )
             )

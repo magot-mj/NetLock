@@ -40,14 +40,14 @@ data class NetLockPolicy(
     val delayScope: PolicyScope = PolicyScope.LOCAL,
     val delayUpdatedAtEpochMs: Long = 0L,
     val killSwitch: KillSwitchState? = null,
-    val schedules: List<BlackoutSchedule> = emptyList(),
-    val hardening: HardeningConfig = HardeningConfig(),
+    val schedules: List<Schedule> = emptyList(),
+    val hardening: Hardening = Hardening(),
     val hardeningScope: PolicyScope = PolicyScope.LOCAL,
     val hardeningUpdatedAtEpochMs: Long = 0L,
-    val privateDns: PrivateDnsConfig = PrivateDnsConfig(),
+    val dns: DnsConfig = DnsConfig(),
     val privateDnsScope: PolicyScope = PolicyScope.LOCAL,
     val privateDnsUpdatedAtEpochMs: Long = 0L,
-    val allowedInternetPackages: Set<String> = emptySet(),
+    val allowedPackages: Set<String> = emptySet(),
     val allowedInternetAppsScope: PolicyScope = PolicyScope.LOCAL,
     val allowedInternetAppsUpdatedAtEpochMs: Long = 0L,
     val pendingChanges: List<PendingChange> = emptyList(),
@@ -70,21 +70,21 @@ data class KillSwitchState(
 )
 
 @Serializable
-data class BlackoutSchedule(
+data class Schedule(
     val id: String,
     val name: String,
     val enabled: Boolean = true,
     val daysOfWeek: Set<Int>,
-    val startMinuteOfDay: Int,
-    val endMinuteOfDay: Int,
+    val startMin: Int,
+    val endMin: Int,
     val blockAllInternet: Boolean = true,
     val blockedPackages: Set<String> = emptySet(),
     val scope: PolicyScope = PolicyScope.LOCAL,
-    val updatedAtEpochMs: Long = 0L
+    val updatedAtMs: Long = 0L
 )
 
 @Serializable
-data class HardeningConfig(
+data class Hardening(
     val lockVpn: Boolean = true,
     val lockPrivateDns: Boolean = true,
     val lockDateTime: Boolean = true,
@@ -95,15 +95,15 @@ data class HardeningConfig(
 )
 
 @Serializable
-enum class PrivateDnsMode {
+enum class DnsMode {
     SYSTEM_DEFAULT,
     OFF,
     LOCKED_HOST
 }
 
 @Serializable
-data class PrivateDnsConfig(
-    val mode: PrivateDnsMode = PrivateDnsMode.SYSTEM_DEFAULT,
+data class DnsConfig(
+    val mode: DnsMode = DnsMode.SYSTEM_DEFAULT,
     val hostname: String = ""
 )
 
@@ -111,56 +111,56 @@ data class PrivateDnsConfig(
 data class PendingChange(
     val id: String,
     val summary: String,
-    val createdAtEpochMs: Long,
-    val effectiveAtEpochMs: Long,
+    val createdAtMs: Long,
+    val effectiveAtMs: Long,
     val durationMs: Long,
     val createdAtElapsedMs: Long,
     val bootCount: Int,
-    val action: PendingChangeAction,
+    val action: PendingAction,
     val scope: PolicyScope = PolicyScope.LOCAL,
     val dedupKey: String? = null
 )
 
 @Serializable
-sealed interface PendingChangeAction {
+sealed interface PendingAction {
     @Serializable
     @SerialName("decrease_delay")
-    data class DecreaseDelay(val newDelayMinutes: Int) : PendingChangeAction
+    data class DecreaseDelay(val newDelayMinutes: Int) : PendingAction
 
     @Serializable
     @SerialName("delete_schedule")
-    data class DeleteSchedule(val scheduleId: String) : PendingChangeAction
+    data class DeleteSchedule(val scheduleId: String) : PendingAction
 
     @Serializable
     @SerialName("disable_schedule")
-    data class DisableSchedule(val scheduleId: String) : PendingChangeAction
+    data class DisableSchedule(val scheduleId: String) : PendingAction
 
     @Serializable
     @SerialName("loosen_schedule")
-    data class LoosenSchedule(val updatedSchedule: BlackoutSchedule) : PendingChangeAction
+    data class LoosenSchedule(val updatedSchedule: Schedule) : PendingAction
 
     @Serializable
     @SerialName("loosen_hardening")
-    data class LoosenHardening(val updatedHardening: HardeningConfig) : PendingChangeAction
+    data class LoosenHardening(val updatedHardening: Hardening) : PendingAction
 
     @Serializable
-    @SerialName("loosen_private_dns")
-    data class LoosenPrivateDns(val updatedPrivateDns: PrivateDnsConfig) : PendingChangeAction
+    @SerialName("loosen_dns")
+    data class LoosenDns(val updatedDns: DnsConfig) : PendingAction
 
     @Serializable
-    @SerialName("loosen_allowed_internet_apps")
-    data class LoosenAllowedInternetApps(val updatedPackages: Set<String>) : PendingChangeAction
+    @SerialName("loosen_allowed_apps")
+    data class LoosenAllowedApps(val updatedPackages: Set<String>) : PendingAction
 
     @Serializable
     @SerialName("loosen_policy_scope")
     data class LoosenPolicyScope(
         val setting: ScopedSetting,
         val newScope: PolicyScope
-    ) : PendingChangeAction
+    ) : PendingAction
 
     @Serializable
     @SerialName("release_device_owner")
-    data object ReleaseDeviceOwner : PendingChangeAction
+    data object ReleaseDeviceOwner : PendingAction
 }
 
 data class ClockSnapshot(

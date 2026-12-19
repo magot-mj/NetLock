@@ -57,7 +57,7 @@ object PolicyEnforcer {
                 dpc.applyInternetBlock(
                     blockAllInternet = eval.blockAllInternet,
                     lockdownAllowlist = eval.effectiveAllowedInternetPackages,
-                    privateDnsWhenAllowed = nextPolicy.privateDns
+                    privateDnsWhenAllowed = nextPolicy.dns
                 )
 
                 syncVpnService(appContext, eval.blockAllInternet)

@@ -6,9 +6,9 @@ import android.content.Context
 import android.os.Build
 import android.os.UserManager
 import android.util.Log
-import com.netlock.app.model.HardeningConfig
-import com.netlock.app.model.PrivateDnsConfig
-import com.netlock.app.model.PrivateDnsMode
+import com.netlock.app.model.DnsConfig
+import com.netlock.app.model.DnsMode
+import com.netlock.app.model.Hardening
 
 class DpcController(context: Context) {
 
@@ -30,7 +30,7 @@ class DpcController(context: Context) {
         }
     }
 
-    fun applyHardening(config: HardeningConfig, forceVpnAndDnsLock: Boolean) {
+    fun applyHardening(config: Hardening, forceVpnAndDnsLock: Boolean) {
         if (!isDeviceOwner()) return
 
         setUserRestriction(UserManager.DISALLOW_CONFIG_VPN, config.lockVpn || forceVpnAndDnsLock)
@@ -62,7 +62,7 @@ class DpcController(context: Context) {
     fun applyInternetBlock(
         blockAllInternet: Boolean,
         lockdownAllowlist: Set<String>,
-        privateDnsWhenAllowed: PrivateDnsConfig
+        privateDnsWhenAllowed: DnsConfig
     ) {
         if (!isDeviceOwner()) return
 
@@ -98,23 +98,23 @@ class DpcController(context: Context) {
         }
     }
 
-    fun applyPrivateDnsPolicy(config: PrivateDnsConfig) {
+    fun applyPrivateDnsPolicy(config: DnsConfig) {
         if (!isDeviceOwner()) return
         runCatching {
             when (config.mode) {
-                PrivateDnsMode.OFF -> {
+                DnsMode.OFF -> {
                     @Suppress("DEPRECATION")
                     dpm.setGlobalSetting(admin, "private_dns_mode", "off")
                 }
 
-                PrivateDnsMode.LOCKED_HOST -> {
+                DnsMode.LOCKED_HOST -> {
                     val host = config.hostname.trim()
                     if (host.isNotBlank()) {
                         dpm.setGlobalPrivateDnsModeSpecifiedHost(admin, host)
                     }
                 }
 
-                PrivateDnsMode.SYSTEM_DEFAULT -> {
+                DnsMode.SYSTEM_DEFAULT -> {
                     dpm.setGlobalPrivateDnsModeOpportunistic(admin)
                 }
             }

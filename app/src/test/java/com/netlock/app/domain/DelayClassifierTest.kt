@@ -1,13 +1,13 @@
 package com.netlock.app.domain
 
 import com.netlock.app.BuildConfig
-import com.netlock.app.model.BlackoutSchedule
 import com.netlock.app.model.ClockSnapshot
-import com.netlock.app.model.HardeningConfig
+import com.netlock.app.model.DnsConfig
+import com.netlock.app.model.DnsMode
+import com.netlock.app.model.Hardening
 import com.netlock.app.model.MIN_SELECTABLE_DELAY_MINUTES
 import com.netlock.app.model.NetLockPolicy
-import com.netlock.app.model.PrivateDnsConfig
-import com.netlock.app.model.PrivateDnsMode
+import com.netlock.app.model.Schedule
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -67,13 +67,13 @@ class DelayClassifierTest {
 
     @Test
     fun `adding schedule is immediate while deleting or disabling queues`() {
-        val sched = BlackoutSchedule(
+        val sched = Schedule(
             id = "s1",
             name = "Night",
             enabled = true,
             daysOfWeek = setOf(1, 2),
-            startMinuteOfDay = 22 * 60,
-            endMinuteOfDay = 6 * 60
+            startMin = 22 * 60,
+            endMin = 6 * 60
         )
         val added = DelayClassifier.requestAddSchedule(NetLockPolicy(delayMinutes = 60), sched)
         assertTrue(added is MutationOutcome.AppliedImmediately)
@@ -89,13 +89,13 @@ class DelayClassifierTest {
 
     @Test
     fun `editing schedule detects tightening vs loosening including overnight bounds`() {
-        val base = BlackoutSchedule(
+        val base = Schedule(
             id = "s1",
             name = "Bedtime",
             enabled = true,
             daysOfWeek = setOf(1, 2, 3, 4, 5),
-            startMinuteOfDay = 22 * 60,
-            endMinuteOfDay = 6 * 60,
+            startMin = 22 * 60,
+            endMin = 6 * 60,
             blockAllInternet = false,
             blockedPackages = setOf("com.example.a")
         )
@@ -103,7 +103,7 @@ class DelayClassifierTest {
 
         // Adding another app and extending end time from 06:00 to 07:00 is strict tightening
         val tightened = base.copy(
-            endMinuteOfDay = 7 * 60,
+            endMin = 7 * 60,
             blockedPackages = setOf("com.example.a", "com.example.b")
         )
         val tightenOutcome = DelayClassifier.requestEditSchedule(policy, tightened, clock)
@@ -118,7 +118,7 @@ class DelayClassifierTest {
         assertTrue(loosenAppOutcome is MutationOutcome.QueuedWithDelay)
 
         // Shrinking overnight window by 1 minute (22:01 instead of 22:00) queues behind delay
-        val narrowedWindow = base.copy(startMinuteOfDay = 22 * 60 + 1)
+        val narrowedWindow = base.copy(startMin = 22 * 60 + 1)
         val loosenTimeOutcome = DelayClassifier.requestEditSchedule(policy, narrowedWindow, clock)
         assertTrue(loosenTimeOutcome is MutationOutcome.QueuedWithDelay)
     }
@@ -127,8 +127,8 @@ class DelayClassifierTest {
     fun `hardening and private dns follow tightening-immediate loosening-delayed rule`() {
         val policy = NetLockPolicy(
             delayMinutes = 60,
-            hardening = HardeningConfig(blockDebugging = false),
-            privateDns = PrivateDnsConfig(PrivateDnsMode.SYSTEM_DEFAULT)
+            hardening = Hardening(blockDebugging = false),
+            dns = DnsConfig(DnsMode.SYSTEM_DEFAULT)
         )
 
         // Enabling blockDebugging is tightening -> immediate
@@ -150,7 +150,7 @@ class DelayClassifierTest {
         // Locking Private DNS hostname is tightening -> immediate
         val lockDns = DelayClassifier.requestPrivateDnsChange(
             policy,
-            PrivateDnsConfig(PrivateDnsMode.LOCKED_HOST, "family.cloudflare-dns.com"),
+            DnsConfig(DnsMode.LOCKED_HOST, "family.cloudflare-dns.com"),
             clock
         )
         assertTrue(lockDns is MutationOutcome.AppliedImmediately)
@@ -159,7 +159,7 @@ class DelayClassifierTest {
         val lockedPolicy = (lockDns as MutationOutcome.AppliedImmediately).policy
         val unlockDns = DelayClassifier.requestPrivateDnsChange(
             lockedPolicy,
-            PrivateDnsConfig(PrivateDnsMode.SYSTEM_DEFAULT, ""),
+            DnsConfig(DnsMode.SYSTEM_DEFAULT, ""),
             clock
         )
         assertTrue(unlockDns is MutationOutcome.QueuedWithDelay)
@@ -199,7 +199,7 @@ class DelayClassifierTest {
     fun `removing essential internet apps is immediate while adding queues behind delay`() {
         val initial = NetLockPolicy(
             delayMinutes = 30,
-            allowedInternetPackages = setOf("com.maps", "com.banking")
+            allowedPackages = setOf("com.maps", "com.banking")
         )
 
         // Removing com.banking -> immediate tightening
@@ -209,7 +209,7 @@ class DelayClassifierTest {
             clock
         )
         assertTrue(removeRes is MutationOutcome.AppliedImmediately)
-        assertEquals(setOf("com.maps"), (removeRes as MutationOutcome.AppliedImmediately).policy.allowedInternetPackages)
+        assertEquals(setOf("com.maps"), (removeRes as MutationOutcome.AppliedImmediately).policy.allowedPackages)
 
         // Adding com.signal while removing com.banking -> removal immediate, addition queued
         val mixedRes = DelayClassifier.requestAllowedInternetAppsChange(
@@ -219,7 +219,7 @@ class DelayClassifierTest {
         )
         assertTrue(mixedRes is MutationOutcome.QueuedWithDelay)
         val queued = mixedRes as MutationOutcome.QueuedWithDelay
-        assertEquals(setOf("com.maps"), queued.policy.allowedInternetPackages)
+        assertEquals(setOf("com.maps"), queued.policy.allowedPackages)
         assertEquals(1, queued.policy.pendingChanges.size)
     }
 }

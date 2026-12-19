@@ -1,12 +1,12 @@
 package com.netlock.app.domain
 
-import com.netlock.app.model.BlackoutSchedule
 import com.netlock.app.model.ClockSnapshot
 import com.netlock.app.model.EvaluationResult
 import com.netlock.app.model.NetLockPolicy
+import com.netlock.app.model.PendingAction
 import com.netlock.app.model.PendingChange
-import com.netlock.app.model.PendingChangeAction
 import com.netlock.app.model.PolicyScope
+import com.netlock.app.model.Schedule
 import com.netlock.app.model.ScopedSetting
 import java.time.Instant
 import java.time.ZonedDateTime
@@ -36,13 +36,13 @@ object PolicyEvaluator {
         var working = policy
 
         // 1. Evaluate & apply matured pending changes in creation order
-        val sortedPending = working.pendingChanges.sortedBy { it.createdAtEpochMs }
+        val sortedPending = working.pendingChanges.sortedBy { it.createdAtMs }
         val matured = mutableListOf<PendingChange>()
         val stillPending = mutableListOf<PendingChange>()
 
         for (change in sortedPending) {
             val rem = remainingMs(
-                targetEpochMs = change.effectiveAtEpochMs,
+                targetEpochMs = change.effectiveAtMs,
                 durationMs = change.durationMs,
                 createdElapsedMs = change.createdAtElapsedMs,
                 createdBootCount = change.bootCount,
@@ -53,7 +53,7 @@ object PolicyEvaluator {
             } else {
                 val reanchored = if (change.bootCount != clock.bootCount) {
                     change.copy(
-                        effectiveAtEpochMs = clock.epochMs + rem,
+                        effectiveAtMs = clock.epochMs + rem,
                         durationMs = rem,
                         createdAtElapsedMs = clock.elapsedMs,
                         bootCount = clock.bootCount
@@ -115,7 +115,7 @@ object PolicyEvaluator {
         val effectiveAllowedInternetPackages = when {
             !blockAllInternet -> emptySet()
             killSwitchActive && working.killSwitch?.allowEssentialApps != true -> emptySet()
-            else -> working.allowedInternetPackages
+            else -> working.allowedPackages
         }
 
         // 4. Compute earliest upcoming transition timestamp
@@ -148,18 +148,18 @@ object PolicyEvaluator {
 
     private fun applyMaturedAction(
         policy: NetLockPolicy,
-        action: PendingChangeAction,
+        action: PendingAction,
         clock: ClockSnapshot
     ): NetLockPolicy {
         return when (action) {
-            is PendingChangeAction.DecreaseDelay -> {
+            is PendingAction.DecreaseDelay -> {
                 policy.copy(
                     delayMinutes = action.newDelayMinutes.coerceAtLeast(0),
                     delayUpdatedAtEpochMs = clock.epochMs
                 )
             }
 
-            is PendingChangeAction.DeleteSchedule -> {
+            is PendingAction.DeleteSchedule -> {
                 val target = policy.schedules.find { it.id == action.scheduleId }
                 val updatedTombstones = if (target?.scope == PolicyScope.ALL_DEVICES) {
                     policy.deletedSyncedScheduleIds + (action.scheduleId to clock.epochMs)
@@ -172,11 +172,11 @@ object PolicyEvaluator {
                 )
             }
 
-            is PendingChangeAction.DisableSchedule -> {
+            is PendingAction.DisableSchedule -> {
                 policy.copy(
                     schedules = policy.schedules.map {
                         if (it.id == action.scheduleId) {
-                            it.copy(enabled = false, updatedAtEpochMs = clock.epochMs)
+                            it.copy(enabled = false, updatedAtMs = clock.epochMs)
                         } else {
                             it
                         }
@@ -184,8 +184,8 @@ object PolicyEvaluator {
                 )
             }
 
-            is PendingChangeAction.LoosenSchedule -> {
-                val stamped = action.updatedSchedule.copy(updatedAtEpochMs = clock.epochMs)
+            is PendingAction.LoosenSchedule -> {
+                val stamped = action.updatedSchedule.copy(updatedAtMs = clock.epochMs)
                 policy.copy(
                     schedules = policy.schedules.map {
                         if (it.id == stamped.id) stamped else it
@@ -193,28 +193,28 @@ object PolicyEvaluator {
                 )
             }
 
-            is PendingChangeAction.LoosenHardening -> {
+            is PendingAction.LoosenHardening -> {
                 policy.copy(
                     hardening = action.updatedHardening,
                     hardeningUpdatedAtEpochMs = clock.epochMs
                 )
             }
 
-            is PendingChangeAction.LoosenPrivateDns -> {
+            is PendingAction.LoosenDns -> {
                 policy.copy(
-                    privateDns = action.updatedPrivateDns,
+                    dns = action.updatedDns,
                     privateDnsUpdatedAtEpochMs = clock.epochMs
                 )
             }
 
-            is PendingChangeAction.LoosenAllowedInternetApps -> {
+            is PendingAction.LoosenAllowedApps -> {
                 policy.copy(
-                    allowedInternetPackages = action.updatedPackages,
+                    allowedPackages = action.updatedPackages,
                     allowedInternetAppsUpdatedAtEpochMs = clock.epochMs
                 )
             }
 
-            is PendingChangeAction.LoosenPolicyScope -> {
+            is PendingAction.LoosenPolicyScope -> {
                 when (action.setting) {
                     ScopedSetting.DELAY -> policy.copy(
                         delayScope = action.newScope,
@@ -235,16 +235,16 @@ object PolicyEvaluator {
                 }
             }
 
-            PendingChangeAction.ReleaseDeviceOwner -> {
+            PendingAction.ReleaseDeviceOwner -> {
                 policy.copy(releaseDeviceOwnerMaturedAtEpochMs = clock.epochMs)
             }
         }
     }
 
-    fun isScheduleActive(schedule: BlackoutSchedule, zdt: ZonedDateTime): Boolean {
+    fun isScheduleActive(schedule: Schedule, zdt: ZonedDateTime): Boolean {
         if (!schedule.enabled || schedule.daysOfWeek.isEmpty()) return false
-        val start = schedule.startMinuteOfDay.coerceIn(0, MINUTES_PER_DAY - 1)
-        val end = schedule.endMinuteOfDay.coerceIn(0, MINUTES_PER_DAY - 1)
+        val start = schedule.startMin.coerceIn(0, MINUTES_PER_DAY - 1)
+        val end = schedule.endMin.coerceIn(0, MINUTES_PER_DAY - 1)
         val minuteOfDay = zdt.hour * 60 + zdt.minute
         val today = zdt.dayOfWeek.value
         val yesterday = zdt.dayOfWeek.minus(1).value
@@ -271,7 +271,7 @@ object PolicyEvaluator {
 
         for (change in policy.pendingChanges) {
             val rem = remainingMs(
-                targetEpochMs = change.effectiveAtEpochMs,
+                targetEpochMs = change.effectiveAtMs,
                 durationMs = change.durationMs,
                 createdElapsedMs = change.createdAtElapsedMs,
                 createdBootCount = change.bootCount,
@@ -294,12 +294,12 @@ object PolicyEvaluator {
     }
 
     private fun findNextScheduleBoundaryEpochMs(
-        schedule: BlackoutSchedule,
+        schedule: Schedule,
         nowZdt: ZonedDateTime,
         nowEpochMs: Long
     ): Long? {
-        val start = schedule.startMinuteOfDay.coerceIn(0, MINUTES_PER_DAY - 1)
-        val end = schedule.endMinuteOfDay.coerceIn(0, MINUTES_PER_DAY - 1)
+        val start = schedule.startMin.coerceIn(0, MINUTES_PER_DAY - 1)
+        val end = schedule.endMin.coerceIn(0, MINUTES_PER_DAY - 1)
         val todayStart = nowZdt.truncatedTo(ChronoUnit.DAYS)
 
         var earliest: Long? = null

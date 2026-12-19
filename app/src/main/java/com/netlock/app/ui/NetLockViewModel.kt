@@ -17,13 +17,13 @@ import com.netlock.app.domain.MutationOutcome
 import com.netlock.app.domain.PolicyEvaluator
 import com.netlock.app.dpc.DpcController
 import com.netlock.app.dpc.ProtectedPackages
-import com.netlock.app.model.BlackoutSchedule
+import com.netlock.app.model.DnsConfig
 import com.netlock.app.model.EvaluationResult
-import com.netlock.app.model.HardeningConfig
+import com.netlock.app.model.Hardening
 import com.netlock.app.model.NetLockPolicy
 import com.netlock.app.model.PendingChange
 import com.netlock.app.model.PolicyScope
-import com.netlock.app.model.PrivateDnsConfig
+import com.netlock.app.model.Schedule
 import com.netlock.app.model.ScopedSetting
 import com.netlock.app.scheduler.PolicyEnforcer
 import com.netlock.app.sync.SyncManager
@@ -107,7 +107,7 @@ class NetLockViewModel(application: Application) : AndroidViewModel(application)
 
         val pendingItems = eval.updatedPolicy.pendingChanges.map { change ->
             val rem = PolicyEvaluator.remainingMs(
-                targetEpochMs = change.effectiveAtEpochMs,
+                targetEpochMs = change.effectiveAtMs,
                 durationMs = change.durationMs,
                 createdElapsedMs = change.createdAtElapsedMs,
                 createdBootCount = change.bootCount,
@@ -205,7 +205,7 @@ class NetLockViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun saveSchedule(schedule: BlackoutSchedule, isNew: Boolean) {
+    fun saveSchedule(schedule: Schedule, isNew: Boolean) {
         applyMutation { policy, clock ->
             if (isNew) {
                 DelayClassifier.requestAddSchedule(policy, schedule, clock)
@@ -227,13 +227,13 @@ class NetLockViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun updateHardening(updated: HardeningConfig) {
+    fun updateHardening(updated: Hardening) {
         applyMutation { policy, clock ->
             DelayClassifier.requestHardeningChange(policy, updated, clock)
         }
     }
 
-    fun updatePrivateDns(updated: PrivateDnsConfig) {
+    fun updatePrivateDns(updated: DnsConfig) {
         applyMutation { policy, clock ->
             DelayClassifier.requestPrivateDnsChange(policy, updated, clock)
         }
