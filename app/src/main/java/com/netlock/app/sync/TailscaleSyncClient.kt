@@ -1,14 +1,17 @@
 package com.netlock.app.sync
 
+import com.netlock.app.model.DeviceHeartbeatRequest
+import com.netlock.app.model.DeviceHeartbeatResponse
+import com.netlock.app.model.DevicePolicyResponse
 import com.netlock.app.model.HealthResponse
-import com.netlock.app.model.SyncPushPayload
-import com.netlock.app.model.SyncedPolicyBundle
+import com.netlock.app.model.ServerErrorResponse
 import kotlinx.serialization.json.Json
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 
 object TailscaleSyncClient {
 
@@ -32,7 +35,7 @@ object TailscaleSyncClient {
         }
     }
 
-    fun testConnection(serverUrl: String, authToken: String): Result<HealthResponse> = runCatching {
+    fun testConnection(serverUrl: String, authToken: String = ""): Result<HealthResponse> = runCatching {
         val base = normalizeBaseUrl(serverUrl)
         require(base.isNotBlank()) { "Server URL is empty." }
 
@@ -40,30 +43,55 @@ object TailscaleSyncClient {
         try {
             val code = conn.responseCode
             val body = readBody(conn, code)
-            if (code == 401 || code == 403) {
-                error("Authentication failed (HTTP $code). Check your Bearer token.")
-            }
-            if (code !in 200..299) {
-                error("Server returned HTTP $code: $body")
-            }
+            throwIfError(code, body)
             json.decodeFromString(HealthResponse.serializer(), body)
         } finally {
             conn.disconnect()
         }
     }
 
-    fun sync(
+    fun fetchDevicePolicy(
         serverUrl: String,
-        authToken: String,
-        payload: SyncPushPayload
-    ): Result<SyncedPolicyBundle> = runCatching {
+        deviceId: String,
+        deviceName: String,
+        appVersion: String
+    ): Result<DevicePolicyResponse> = runCatching {
+        val base = normalizeBaseUrl(serverUrl)
+        require(base.isNotBlank()) { "Server URL is empty." }
+        require(deviceId.isNotBlank()) { "Device Id is empty." }
+
+        val query = buildString {
+            append("deviceId=").append(encode(deviceId))
+            if (deviceName.isNotBlank()) {
+                append("&deviceName=").append(encode(deviceName))
+            }
+            if (appVersion.isNotBlank()) {
+                append("&appVersion=").append(encode(appVersion))
+            }
+        }
+
+        val conn = openConnection("$base/v2/device/policy?$query", "GET", "")
+        try {
+            val code = conn.responseCode
+            val body = readBody(conn, code)
+            throwIfError(code, body)
+            json.decodeFromString(DevicePolicyResponse.serializer(), body)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    fun sendHeartbeat(
+        serverUrl: String,
+        request: DeviceHeartbeatRequest
+    ): Result<DeviceHeartbeatResponse> = runCatching {
         val base = normalizeBaseUrl(serverUrl)
         require(base.isNotBlank()) { "Server URL is empty." }
 
-        val conn = openConnection("$base/v1/sync", "POST", authToken)
+        val conn = openConnection("$base/v2/device/heartbeat", "POST", "")
         conn.doOutput = true
         try {
-            val payloadJson = json.encodeToString(SyncPushPayload.serializer(), payload)
+            val payloadJson = json.encodeToString(DeviceHeartbeatRequest.serializer(), request)
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
                 writer.write(payloadJson)
                 writer.flush()
@@ -71,17 +99,26 @@ object TailscaleSyncClient {
 
             val code = conn.responseCode
             val body = readBody(conn, code)
-            if (code == 401 || code == 403) {
-                error("Authentication failed (HTTP $code). Check your Bearer token.")
-            }
-            if (code !in 200..299) {
-                error("Server returned HTTP $code: $body")
-            }
-            json.decodeFromString(SyncedPolicyBundle.serializer(), body)
+            throwIfError(code, body)
+            json.decodeFromString(DeviceHeartbeatResponse.serializer(), body)
         } finally {
             conn.disconnect()
         }
     }
+
+    private fun throwIfError(code: Int, body: String) {
+        if (code in 200..299) return
+        val serverMsg = runCatching {
+            json.decodeFromString(ServerErrorResponse.serializer(), body).error
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: body.ifBlank { "HTTP $code" }
+
+        if (code == 401 || code == 403) {
+            error("Access denied (HTTP $code): $serverMsg")
+        }
+        error("Server returned HTTP $code: $serverMsg")
+    }
+
+    private fun encode(value: String): String = URLEncoder.encode(value, "UTF-8")
 
     private fun openConnection(urlString: String, method: String, authToken: String): HttpURLConnection {
         val url = URL(urlString)
@@ -90,7 +127,9 @@ object TailscaleSyncClient {
         conn.connectTimeout = CONNECT_TIMEOUT_MS
         conn.readTimeout = READ_TIMEOUT_MS
         conn.setRequestProperty("Accept", "application/json")
-        conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+        if (method == "POST") {
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+        }
         if (authToken.isNotBlank()) {
             conn.setRequestProperty("Authorization", "Bearer ${authToken.trim()}")
         }

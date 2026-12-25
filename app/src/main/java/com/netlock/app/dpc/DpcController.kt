@@ -62,19 +62,31 @@ class DpcController(context: Context) {
     fun applyInternetBlock(
         blockAllInternet: Boolean,
         lockdownAllowlist: Set<String>,
-        privateDnsWhenAllowed: DnsConfig
+        privateDnsWhenAllowed: DnsConfig,
+        allowLan: Boolean = false
     ) {
         if (!isDeviceOwner()) return
+
+        val desiredLockdown = !allowLan
+        val desiredDpmAllowlist = if (desiredLockdown) lockdownAllowlist else emptySet()
+
+        val currentPkg = runCatching { dpm.getAlwaysOnVpnPackage(admin) }.getOrNull()
+        val currentLockdown = runCatching { dpm.isAlwaysOnVpnLockdownEnabled(admin) }.getOrDefault(false)
+        val currentAllowlist = runCatching { dpm.getAlwaysOnVpnLockdownWhitelist(admin) }.getOrNull()
+        val needsVpnUpdate = shouldUpdateAlwaysOnVpn(
+            currentPkg = currentPkg,
+            currentLockdown = currentLockdown,
+            currentAllowlist = currentAllowlist,
+            ownPkg = appContext.packageName,
+            blockAllInternet = blockAllInternet,
+            desiredLockdown = desiredLockdown,
+            desiredAllowlist = desiredDpmAllowlist
+        )
 
         if (blockAllInternet) {
             if (lockdownAllowlist.isEmpty()) {
                 // Turn Private DNS off during total blackhole so DoT queries do not leak
-                runCatching {
-                    @Suppress("DEPRECATION")
-                    dpm.setGlobalSetting(admin, "private_dns_mode", "off")
-                }.onFailure {
-                    Log.w(TAG, "Disabling Private DNS via setGlobalSetting failed", it)
-                }
+                applyPrivateDnsPolicy(DnsConfig(DnsMode.OFF, ""))
             } else {
                 // Essential apps bypass the blackhole, so honor configured baseline DNS
                 applyPrivateDnsPolicy(privateDnsWhenAllowed)
@@ -82,16 +94,25 @@ class DpcController(context: Context) {
             setUserRestriction(UserManager.DISALLOW_CONFIG_PRIVATE_DNS, true)
             setUserRestriction(UserManager.DISALLOW_CONFIG_VPN, true)
 
-            runCatching {
-                dpm.setAlwaysOnVpnPackage(admin, appContext.packageName, true, lockdownAllowlist)
-            }.onFailure {
-                Log.w(TAG, "setAlwaysOnVpnPackage(lockdown=true) failed", it)
+            if (needsVpnUpdate) {
+                runCatching {
+                    if (desiredLockdown) {
+                        dpm.setAlwaysOnVpnPackage(admin, appContext.packageName, true, desiredDpmAllowlist)
+                    } else {
+                        // Android rejects non-empty lockdown whitelists when lockdownEnabled = false.
+                        dpm.setAlwaysOnVpnPackage(admin, appContext.packageName, false)
+                    }
+                }.onFailure {
+                    Log.w(TAG, "setAlwaysOnVpnPackage(lockdown=$desiredLockdown) failed", it)
+                }
             }
         } else {
-            runCatching {
-                dpm.setAlwaysOnVpnPackage(admin, null, false)
-            }.onFailure {
-                Log.w(TAG, "Clearing Always-On VPN failed", it)
+            if (needsVpnUpdate) {
+                runCatching {
+                    dpm.setAlwaysOnVpnPackage(admin, null, false)
+                }.onFailure {
+                    Log.w(TAG, "Clearing Always-On VPN failed", it)
+                }
             }
 
             applyPrivateDnsPolicy(privateDnsWhenAllowed)
@@ -100,22 +121,30 @@ class DpcController(context: Context) {
 
     fun applyPrivateDnsPolicy(config: DnsConfig) {
         if (!isDeviceOwner()) return
+        val currentMode = runCatching { dpm.getGlobalPrivateDnsMode(admin) }.getOrNull()
+        val currentHost = runCatching { dpm.getGlobalPrivateDnsHost(admin) }.getOrNull()
         runCatching {
             when (config.mode) {
                 DnsMode.OFF -> {
-                    @Suppress("DEPRECATION")
-                    dpm.setGlobalSetting(admin, "private_dns_mode", "off")
+                    if (currentMode != DevicePolicyManager.PRIVATE_DNS_MODE_OFF) {
+                        @Suppress("DEPRECATION")
+                        dpm.setGlobalSetting(admin, "private_dns_mode", "off")
+                    }
                 }
 
                 DnsMode.LOCKED_HOST -> {
                     val host = config.hostname.trim()
-                    if (host.isNotBlank()) {
+                    if (host.isNotBlank() &&
+                        (currentMode != DevicePolicyManager.PRIVATE_DNS_MODE_PROVIDER_HOSTNAME || currentHost != host)
+                    ) {
                         dpm.setGlobalPrivateDnsModeSpecifiedHost(admin, host)
                     }
                 }
 
                 DnsMode.SYSTEM_DEFAULT -> {
-                    dpm.setGlobalPrivateDnsModeOpportunistic(admin)
+                    if (currentMode != DevicePolicyManager.PRIVATE_DNS_MODE_OPPORTUNISTIC) {
+                        dpm.setGlobalPrivateDnsModeOpportunistic(admin)
+                    }
                 }
             }
         }.onFailure {
@@ -206,5 +235,27 @@ class DpcController(context: Context) {
             UserManager.DISALLOW_DEBUGGING_FEATURES,
             UserManager.DISALLOW_FACTORY_RESET
         )
+
+        internal fun shouldUpdateAlwaysOnVpn(
+            currentPkg: String?,
+            currentLockdown: Boolean,
+            currentAllowlist: Set<String>?,
+            ownPkg: String,
+            blockAllInternet: Boolean,
+            desiredLockdown: Boolean,
+            desiredAllowlist: Set<String>
+        ): Boolean {
+            return if (blockAllInternet) {
+                if (desiredLockdown) {
+                    currentPkg != ownPkg ||
+                        !currentLockdown ||
+                        (currentAllowlist ?: emptySet()) != desiredAllowlist
+                } else {
+                    currentPkg != ownPkg || currentLockdown
+                }
+            } else {
+                currentPkg == ownPkg
+            }
+        }
     }
 }

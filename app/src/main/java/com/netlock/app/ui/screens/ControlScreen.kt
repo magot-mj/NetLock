@@ -37,7 +37,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -54,6 +53,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.netlock.app.domain.DelayClassifier
+import com.netlock.app.model.MAX_KILL_SWITCH_MINUTES
 import com.netlock.app.ui.NetLockUiState
 import com.netlock.app.ui.NetLockViewModel
 
@@ -64,8 +64,10 @@ private const val ADB_COMMAND =
 @Composable
 fun ControlScreen(
     uiState: NetLockUiState,
-    onEngageKillSwitch: (Int, Boolean) -> Unit,
+    onEngageKillSwitch: (Int, Boolean, Boolean) -> Unit,
     onExtendKillSwitch: (Int) -> Unit,
+    onTightenDisableEssential: () -> Unit,
+    onTightenSuspendNonEssential: () -> Unit,
     onRefreshStatus: () -> Unit,
     onShowMessage: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -75,14 +77,25 @@ fun ControlScreen(
     val isDeviceOwner = uiState.diagnostics.isDeviceOwner
     val ksActive = eval?.killSwitchActive == true
     val blockAll = eval?.blockAllInternet == true
-    val activeSchedules = uiState.policy.schedules.filter { it.id in (eval?.activeScheduleIds ?: emptySet()) }
+    val groupSnapshot = uiState.policy.groupSnapshot
+    val activeLocalSchedules = uiState.policy.schedules.filter { it.id in (eval?.activeScheduleIds ?: emptySet()) }
+    val activeGroupSchedules = groupSnapshot?.policy?.schedules?.values
+        ?.filter { it.id in (eval?.activeGroupScheduleIds ?: emptySet()) }
+        .orEmpty()
+
+    val essentialPoolCount = (uiState.policy.allowedPackages +
+        (groupSnapshot?.policy?.allowedPackages ?: emptySet())).size
+    val effectiveDelay = eval?.effectiveDelayMinutes ?: uiState.policy.effectiveDelayMinutes()
+    val pendingTotal = uiState.pendingWithRemaining.size + uiState.serverPending.size
 
     var selectedMinutes by remember { mutableIntStateOf(60) }
     var customMinutesText by remember { mutableStateOf("") }
-    var allowEssentialApps by remember { mutableStateOf(false) }
+    var allowEssentialApps by remember { mutableStateOf(true) }
+    var suspendNonEssential by remember { mutableStateOf(false) }
     var showConfirmKillSwitch by remember { mutableStateOf(false) }
 
     val effectiveDurationMinutes = customMinutesText.toIntOrNull()?.takeIf { it > 0 } ?: selectedMinutes
+    val durationValid = effectiveDurationMinutes in 1..MAX_KILL_SWITCH_MINUTES
 
     Column(
         modifier = modifier
@@ -106,7 +119,7 @@ fun ControlScreen(
         ElevatedCard(
             modifier = Modifier.fillMaxWidth(),
             colors = CardDefaults.elevatedCardColors(
-                containerColor = if (blockAll || !eval?.desiredSuspendedPackages.isNullOrEmpty()) {
+                containerColor = if (blockAll || eval?.suspendNonEssential == true || !eval?.desiredSuspendedPackages.isNullOrEmpty()) {
                     MaterialTheme.colorScheme.errorContainer
                 } else {
                     MaterialTheme.colorScheme.surfaceVariant
@@ -131,6 +144,7 @@ fun ControlScreen(
                             text = when {
                                 !isDeviceOwner -> "Setup Required"
                                 blockAll -> "Internet Locked"
+                                eval?.suspendNonEssential == true -> "Others Suspended"
                                 !eval?.desiredSuspendedPackages.isNullOrEmpty() ->
                                     "Apps Suspended (${eval?.desiredSuspendedPackages?.size ?: 0})"
                                 else -> "Unlocked"
@@ -138,22 +152,23 @@ fun ControlScreen(
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold
                         )
+                        val groupLabel = if (groupSnapshot != null) " • [Group: ${groupSnapshot.groupName}]" else ""
+                        val pendingLabel = if (pendingTotal > 0) " • $pendingTotal pending" else ""
                         Text(
-                            text = "Delay: ${DelayClassifier.formatMinutes(uiState.policy.delayMinutes)}" +
-                                if (uiState.policy.pendingChanges.isNotEmpty()) {
-                                    " • ${uiState.policy.pendingChanges.size} pending"
-                                } else {
-                                    ""
-                                },
+                            text = "Delay: ${DelayClassifier.formatMinutes(effectiveDelay)}$pendingLabel$groupLabel",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
 
-                if (activeSchedules.isNotEmpty()) {
+                val activeNames = buildList {
+                    activeLocalSchedules.forEach { add(it.name) }
+                    activeGroupSchedules.forEach { add("${it.name} (Group)") }
+                }
+                if (activeNames.isNotEmpty()) {
                     Text(
-                        text = "Active: " + activeSchedules.joinToString { it.name },
+                        text = "Active: " + activeNames.joinToString(),
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Medium
                     )
@@ -206,12 +221,17 @@ fun ControlScreen(
                         color = MaterialTheme.colorScheme.error
                     )
 
-                    Text(
-                        text = if (ks?.allowEssentialApps == true && uiState.policy.allowedPackages.isNotEmpty()) {
-                            "Essential apps allowed"
+                    val modeSummary = buildString {
+                        if (ks?.allowEssentialApps == true && essentialPoolCount > 0) {
+                            append("Essential allowed")
                         } else {
-                            "No early unlock"
-                        },
+                            append("All blocked")
+                        }
+                        if (ks?.suspendNonEssential == true) append(" • Others suspended")
+                        if (eval?.effectiveAllowLan == true) append(" • LAN on")
+                    }
+                    Text(
+                        text = modeSummary,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -223,6 +243,25 @@ fun ControlScreen(
                         listOf(15, 30, 60, 120).forEach { addMins ->
                             OutlinedButton(onClick = { onExtendKillSwitch(addMins) }) {
                                 Text("+${DelayClassifier.formatMinutes(addMins)}")
+                            }
+                        }
+                    }
+
+                    // One-way tighten controls while Kill Switch is active
+                    if ((ks?.allowEssentialApps == true && essentialPoolCount > 0) || ks?.suspendNonEssential != true) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (ks?.allowEssentialApps == true && essentialPoolCount > 0) {
+                                OutlinedButton(onClick = onTightenDisableEssential) {
+                                    Text("Block essential")
+                                }
+                            }
+                            if (ks?.suspendNonEssential != true) {
+                                OutlinedButton(onClick = onTightenSuspendNonEssential) {
+                                    Text("Suspend others")
+                                }
                             }
                         }
                     }
@@ -247,34 +286,36 @@ fun ControlScreen(
                     OutlinedTextField(
                         value = customMinutesText,
                         onValueChange = { input ->
-                            customMinutesText = input.filter { it.isDigit() }.take(4)
+                            customMinutesText = input.filter { it.isDigit() }.take(5)
                         },
-                        label = { Text("Custom (min)") },
+                        label = { Text("Custom (min, max $MAX_KILL_SWITCH_MINUTES)") },
                         singleLine = true,
+                        isError = customMinutesText.isNotBlank() && !durationValid,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    if (uiState.policy.allowedPackages.isNotEmpty()) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "Allow ${uiState.policy.allowedPackages.size} essential app(s)",
-                                style = MaterialTheme.typography.bodyMedium
-                            )
-                            Switch(
-                                checked = allowEssentialApps,
-                                onCheckedChange = { allowEssentialApps = it }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (essentialPoolCount > 0) {
+                            FilterChip(
+                                selected = allowEssentialApps,
+                                onClick = { allowEssentialApps = !allowEssentialApps },
+                                label = { Text("Allow essential ($essentialPoolCount)") }
                             )
                         }
+                        FilterChip(
+                            selected = suspendNonEssential,
+                            onClick = { suspendNonEssential = !suspendNonEssential },
+                            label = { Text("Suspend others") }
+                        )
                     }
 
                     Button(
                         onClick = { showConfirmKillSwitch = true },
-                        enabled = effectiveDurationMinutes >= 1,
+                        enabled = durationValid,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.error,
                             contentColor = MaterialTheme.colorScheme.onError
@@ -321,7 +362,11 @@ fun ControlScreen(
                 Button(
                     onClick = {
                         showConfirmKillSwitch = false
-                        onEngageKillSwitch(effectiveDurationMinutes, allowEssentialApps)
+                        onEngageKillSwitch(
+                            effectiveDurationMinutes,
+                            allowEssentialApps,
+                            suspendNonEssential
+                        )
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
                 ) {

@@ -58,13 +58,16 @@ func IsScheduleSuperset(old, updated model.Schedule) bool {
 	if old.BlockAllInternet && !updated.BlockAllInternet {
 		return false
 	}
-	if updated.BlockAllInternet && !old.AllowEssentialApps && updated.AllowEssentialApps {
+	if old.BlockAllInternet && !old.AllowEssentialApps && updated.AllowEssentialApps {
 		return false
 	}
 	if old.SuspendNonEssential && !updated.SuspendNonEssential {
 		return false
 	}
-	if old.ExpiresAtMs > 0 && (updated.ExpiresAtMs <= 0 || updated.ExpiresAtMs < old.ExpiresAtMs) {
+	if old.ExpiresAtMs == 0 && updated.ExpiresAtMs > 0 {
+		return false
+	}
+	if old.ExpiresAtMs > 0 && updated.ExpiresAtMs > 0 && updated.ExpiresAtMs < old.ExpiresAtMs {
 		return false
 	}
 	if !isStringSuperset(updated.BlockedPackages, old.BlockedPackages) {

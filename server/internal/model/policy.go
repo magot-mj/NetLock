@@ -1,30 +1,8 @@
 package model
 
 const (
-	DefaultDelayMinutes       = 60
-	MinDelayMinutes           = 0
-	MaxDelayMinutes           = 1440
-	DefaultScheduleExpiryDays = 30
-	MaxScheduleExpiryDays     = 90
-
-	DayMs                   int64 = 24 * 60 * 60 * 1000
-	DefaultScheduleExpiryMs int64 = DefaultScheduleExpiryDays * DayMs
-	MaxScheduleExpiryMs     int64 = MaxScheduleExpiryDays * DayMs
-)
-
-type DnsMode string
-
-const (
-	DnsSystemDefault DnsMode = "SYSTEM_DEFAULT"
-	DnsOff           DnsMode = "OFF"
-	DnsLockedHost    DnsMode = "LOCKED_HOST"
-)
-
-type PendingStatus string
-
-const (
-	PendingStatusActive PendingStatus = "ACTIVE"
-	PendingStatusQueued PendingStatus = "QUEUED"
+	DefaultDelayMinutes = 60
+	MinDelayMinutes     = 0
 )
 
 type PendingActionType string
@@ -40,45 +18,6 @@ const (
 	ActionLoosenLan         PendingActionType = "loosen_lan"
 	ActionLoosenDeviceGroup PendingActionType = "loosen_device_group"
 )
-
-type Schedule struct {
-	Id                  string   `json:"id"`
-	Name                string   `json:"name"`
-	Enabled             bool     `json:"enabled"`
-	DaysOfWeek          []int    `json:"daysOfWeek"`
-	StartMin            int      `json:"startMin"`
-	EndMin              int      `json:"endMin"`
-	BlockAllInternet    bool     `json:"blockAllInternet"`
-	AllowEssentialApps  bool     `json:"allowEssentialApps"`
-	SuspendNonEssential bool     `json:"suspendNonEssential"`
-	BlockedPackages     []string `json:"blockedPackages"`
-	ExpiresAtMs         int64    `json:"expiresAtMs"`
-	UpdatedAtMs         int64    `json:"updatedAtMs"`
-}
-
-type Hardening struct {
-	LockVpn           bool `json:"lockVpn"`
-	LockPrivateDns    bool `json:"lockPrivateDns"`
-	LockDateTime      bool `json:"lockDateTime"`
-	BlockSafeBoot     bool `json:"blockSafeBoot"`
-	BlockAddUser      bool `json:"blockAddUser"`
-	BlockDebugging    bool `json:"blockDebugging"`
-	BlockFactoryReset bool `json:"blockFactoryReset"`
-}
-
-type DnsConfig struct {
-	Mode     DnsMode `json:"mode"`
-	Hostname string  `json:"hostname"`
-}
-
-type GroupPolicy struct {
-	DelayMinutes    int                 `json:"delayMinutes"`
-	Schedules       map[string]Schedule `json:"schedules"`
-	Hardening       Hardening           `json:"hardening"`
-	Dns             DnsConfig           `json:"dns"`
-	AllowedPackages []string            `json:"allowedPackages"`
-	AllowLan        bool                `json:"allowLan"`
-}
 
 type PendingAction struct {
 	Type             PendingActionType `json:"type"`

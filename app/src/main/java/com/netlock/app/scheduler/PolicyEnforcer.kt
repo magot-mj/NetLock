@@ -12,6 +12,7 @@ import androidx.core.content.ContextCompat
 import com.netlock.app.data.PolicyRepository
 import com.netlock.app.domain.PolicyEvaluator
 import com.netlock.app.dpc.DpcController
+import com.netlock.app.dpc.ProtectedPackages
 import com.netlock.app.model.ClockSnapshot
 import com.netlock.app.model.EvaluationResult
 import com.netlock.app.vpn.BlackholeVpnService
@@ -43,42 +44,58 @@ object PolicyEnforcer {
             val repo = PolicyRepository.getInstance(appContext)
             val dpc = DpcController(appContext)
             val clock = createClockSnapshot(appContext)
-            val initialPolicy = repo.getCurrent()
 
-            val eval = PolicyEvaluator.evaluate(initialPolicy, clock)
-            var nextPolicy = eval.updatedPolicy
+            var capturedEval: EvaluationResult? = null
+            val evaluatedPolicy = repo.update { current ->
+                val result = PolicyEvaluator.evaluate(current, clock)
+                capturedEval = result
+                result.updatedPolicy
+            }
+            val eval = capturedEval ?: PolicyEvaluator.evaluate(evaluatedPolicy, clock)
+            var nextPolicy = evaluatedPolicy
+            var suspendedChanged = false
 
             if (dpc.isDeviceOwner()) {
                 dpc.applyUninstallBlock(true)
                 dpc.applyHardening(
-                    config = nextPolicy.hardening,
+                    config = eval.effectiveHardening,
                     forceVpnAndDnsLock = eval.blockAllInternet
                 )
                 dpc.applyInternetBlock(
                     blockAllInternet = eval.blockAllInternet,
                     lockdownAllowlist = eval.effectiveAllowedInternetPackages,
-                    privateDnsWhenAllowed = nextPolicy.dns
+                    privateDnsWhenAllowed = eval.effectiveDns,
+                    allowLan = eval.effectiveAllowLan
                 )
 
                 syncVpnService(appContext, eval.blockAllInternet)
 
+                val desiredSuspended = if (eval.suspendNonEssential) {
+                    eval.desiredSuspendedPackages +
+                        ProtectedPackages.getNonEssentialSuspendablePackages(
+                            appContext,
+                            eval.effectiveEssentialPackages
+                        )
+                } else {
+                    eval.desiredSuspendedPackages
+                }
+
                 val actualSuspended = dpc.syncSuspendedPackages(
-                    desired = eval.desiredSuspendedPackages,
+                    desired = desiredSuspended,
                     previouslySuspended = nextPolicy.lastSuspendedPackages
                 )
                 if (actualSuspended != nextPolicy.lastSuspendedPackages) {
-                    nextPolicy = nextPolicy.copy(lastSuspendedPackages = actualSuspended)
+                    nextPolicy = repo.update { current ->
+                        current.copy(lastSuspendedPackages = actualSuspended)
+                    }
+                    suspendedChanged = true
                 }
-            }
-
-            if (nextPolicy != initialPolicy) {
-                repo.save(nextPolicy)
             }
 
             scheduleNextAlarm(appContext, eval.nextTransitionEpochMs)
             return eval.copy(
                 updatedPolicy = nextPolicy,
-                policyChanged = nextPolicy != initialPolicy
+                policyChanged = eval.policyChanged || suspendedChanged
             )
         }
     }

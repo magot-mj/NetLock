@@ -5,22 +5,11 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.time.ZoneId
 
-val DEFAULT_DELAY_MINUTES: Int = if (BuildConfig.DEBUG) 1 else 60
-val MIN_SELECTABLE_DELAY_MINUTES: Int = if (BuildConfig.DEBUG) 1 else 15
-
-@Serializable
-enum class PolicyScope {
-    LOCAL,
-    ALL_DEVICES
-}
-
-@Serializable
-enum class ScopedSetting {
-    DELAY,
-    HARDENING,
-    PRIVATE_DNS,
-    ALLOWED_INTERNET_APPS
-}
+val DEFAULT_DELAY_MINUTES:          Int  = if (BuildConfig.DEBUG) 1 else 60
+val MIN_SELECTABLE_DELAY_MINUTES:   Int  = if (BuildConfig.DEBUG) 1 else 15
+const val MAX_KILL_SWITCH_MINUTES:  Int  = 30 * 24 * 60
+const val MAX_KILL_SWITCH_MS:       Long = MAX_KILL_SWITCH_MINUTES.toLong() * 60_000L
+const val RELEASE_DPC_WINDOW_MS:    Long = 15 * 60_000L
 
 @Serializable
 data class SyncConfig(
@@ -31,32 +20,29 @@ data class SyncConfig(
     val deviceName: String = "",
     val lastSyncEpochMs: Long? = null,
     val lastSyncStatus: String = "Not configured",
+    val lastKnownGroupId: String = "",
     val lastKnownRevision: Long = 0L
 )
 
 @Serializable
 data class NetLockPolicy(
     val delayMinutes: Int = DEFAULT_DELAY_MINUTES,
-    val delayScope: PolicyScope = PolicyScope.LOCAL,
-    val delayUpdatedAtEpochMs: Long = 0L,
     val killSwitch: KillSwitchState? = null,
     val schedules: List<Schedule> = emptyList(),
     val hardening: Hardening = Hardening(),
-    val hardeningScope: PolicyScope = PolicyScope.LOCAL,
-    val hardeningUpdatedAtEpochMs: Long = 0L,
     val dns: DnsConfig = DnsConfig(),
-    val privateDnsScope: PolicyScope = PolicyScope.LOCAL,
-    val privateDnsUpdatedAtEpochMs: Long = 0L,
     val allowedPackages: Set<String> = emptySet(),
-    val allowedInternetAppsScope: PolicyScope = PolicyScope.LOCAL,
-    val allowedInternetAppsUpdatedAtEpochMs: Long = 0L,
+    val allowLan: Boolean = false,
     val pendingChanges: List<PendingChange> = emptyList(),
-    val deletedSyncedScheduleIds: Map<String, Long> = emptyMap(),
-    val cancelledSyncedPendingIds: Map<String, Long> = emptyMap(),
+    val groupSnapshot: GroupSnapshot? = null,
     val syncConfig: SyncConfig = SyncConfig(),
     val releaseDeviceOwnerMaturedAtEpochMs: Long? = null,
     val lastSuspendedPackages: Set<String> = emptySet()
-)
+) {
+    fun effectiveDelayMinutes(): Int {
+        return maxOf(delayMinutes, groupSnapshot?.policy?.delayMinutes ?: 0)
+    }
+}
 
 @Serializable
 data class KillSwitchState(
@@ -66,45 +52,8 @@ data class KillSwitchState(
     val startedAtElapsedMs: Long,
     val bootCount: Int,
     val reason: String = "Kill Switch",
-    val allowEssentialApps: Boolean = false
-)
-
-@Serializable
-data class Schedule(
-    val id: String,
-    val name: String,
-    val enabled: Boolean = true,
-    val daysOfWeek: Set<Int>,
-    val startMin: Int,
-    val endMin: Int,
-    val blockAllInternet: Boolean = true,
-    val blockedPackages: Set<String> = emptySet(),
-    val scope: PolicyScope = PolicyScope.LOCAL,
-    val updatedAtMs: Long = 0L
-)
-
-@Serializable
-data class Hardening(
-    val lockVpn: Boolean = true,
-    val lockPrivateDns: Boolean = true,
-    val lockDateTime: Boolean = true,
-    val blockSafeBoot: Boolean = true,
-    val blockAddUser: Boolean = true,
-    val blockDebugging: Boolean = false,
-    val blockFactoryReset: Boolean = false
-)
-
-@Serializable
-enum class DnsMode {
-    SYSTEM_DEFAULT,
-    OFF,
-    LOCKED_HOST
-}
-
-@Serializable
-data class DnsConfig(
-    val mode: DnsMode = DnsMode.SYSTEM_DEFAULT,
-    val hostname: String = ""
+    val allowEssentialApps: Boolean = true,
+    val suspendNonEssential: Boolean = false
 )
 
 @Serializable
@@ -112,12 +61,13 @@ data class PendingChange(
     val id: String,
     val summary: String,
     val createdAtMs: Long,
-    val effectiveAtMs: Long,
-    val durationMs: Long,
-    val createdAtElapsedMs: Long,
-    val bootCount: Int,
+    val status: PendingStatus = PendingStatus.ACTIVE,
+    val startedAtMs: Long? = null,
+    val effectiveAtMs: Long? = null,
+    val durationMs: Long = 0L,
+    val createdAtElapsedMs: Long = 0L,
+    val bootCount: Int = 0,
     val action: PendingAction,
-    val scope: PolicyScope = PolicyScope.LOCAL,
     val dedupKey: String? = null
 )
 
@@ -152,11 +102,8 @@ sealed interface PendingAction {
     data class LoosenAllowedApps(val updatedPackages: Set<String>) : PendingAction
 
     @Serializable
-    @SerialName("loosen_policy_scope")
-    data class LoosenPolicyScope(
-        val setting: ScopedSetting,
-        val newScope: PolicyScope
-    ) : PendingAction
+    @SerialName("loosen_lan")
+    data class LoosenLan(val allowLan: Boolean) : PendingAction
 
     @Serializable
     @SerialName("release_device_owner")
@@ -176,9 +123,16 @@ data class EvaluationResult(
     val killSwitchActive: Boolean,
     val killSwitchRemainingMs: Long,
     val activeScheduleIds: Set<String>,
+    val activeGroupScheduleIds: Set<String> = emptySet(),
     val blockAllInternet: Boolean,
+    val effectiveAllowLan: Boolean = false,
+    val suspendNonEssential: Boolean = false,
     val desiredSuspendedPackages: Set<String>,
+    val effectiveEssentialPackages: Set<String> = emptySet(),
     val effectiveAllowedInternetPackages: Set<String>,
+    val effectiveHardening: Hardening = updatedPolicy.hardening,
+    val effectiveDns: DnsConfig = updatedPolicy.dns,
+    val effectiveDelayMinutes: Int = updatedPolicy.effectiveDelayMinutes(),
     val internetBlockEndsAtEpochMs: Long?,
     val nextTransitionEpochMs: Long?
 )

@@ -2,18 +2,20 @@ package com.netlock.app.sync
 
 import android.content.Context
 import android.os.Build
+import com.netlock.app.BuildConfig
 import com.netlock.app.data.PolicyRepository
-import com.netlock.app.domain.SyncMergeEngine
+import com.netlock.app.domain.GroupSyncEngine
+import com.netlock.app.model.DeviceHeartbeatRequest
 import com.netlock.app.model.SyncConfig
 import com.netlock.app.scheduler.PolicyEnforcer
 import java.util.UUID
 
 sealed interface SyncRunResult {
     data class Success(
+        val groupId: String,
+        val groupName: String,
         val revision: Long,
-        val immediateChanges: Int,
-        val queuedChanges: Int,
-        val cancelledPending: Int
+        val updated: Boolean
     ) : SyncRunResult
 
     data class Skipped(val reason: String) : SyncRunResult
@@ -35,16 +37,23 @@ object SyncManager {
         return updated
     }
 
-    fun syncNow(context: Context): SyncRunResult {
+    fun syncNow(context: Context, forceFullPull: Boolean = false): SyncRunResult {
         val appContext = context.applicationContext
         synchronized(syncLock) {
             val repo = PolicyRepository.getInstance(appContext)
             val eval = PolicyEnforcer.reconcile(appContext)
             var policy = eval.updatedPolicy
-            val cfg = ensureDeviceIdentity(policy.syncConfig)
+            var cfg = ensureDeviceIdentity(policy.syncConfig)
             if (cfg != policy.syncConfig) {
-                policy = policy.copy(syncConfig = cfg)
-                repo.save(policy)
+                policy = repo.update { current ->
+                    val latestCfg = ensureDeviceIdentity(current.syncConfig)
+                    if (latestCfg != current.syncConfig) {
+                        current.copy(syncConfig = latestCfg)
+                    } else {
+                        current
+                    }
+                }
+                cfg = policy.syncConfig
             }
 
             if (!cfg.enabled || cfg.serverUrl.isBlank()) {
@@ -52,66 +61,91 @@ object SyncManager {
             }
 
             if (eval.blockAllInternet) {
-                val updated = policy.copy(
-                    syncConfig = cfg.copy(lastSyncStatus = "Paused (Blackhole VPN active)")
-                )
-                if (updated != policy) repo.save(updated)
+                repo.update { current ->
+                    val status = "Paused (Blackhole VPN active)"
+                    if (current.syncConfig.lastSyncStatus != status) {
+                        current.copy(syncConfig = current.syncConfig.copy(lastSyncStatus = status))
+                    } else {
+                        current
+                    }
+                }
                 return SyncRunResult.Skipped("Paused while internet is locked.")
             }
 
-            val clock = PolicyEnforcer.createClockSnapshot(appContext)
-            val payload = SyncMergeEngine.buildPushPayload(policy, clock.epochMs)
-
-            val response = TailscaleSyncClient.sync(cfg.serverUrl, cfg.authToken, payload)
-            return response.fold(
-                onSuccess = { remoteBundle ->
-                    val mergeClock = PolicyEnforcer.createClockSnapshot(appContext)
-                    val latestLocal = PolicyEnforcer.reconcile(appContext).updatedPolicy
-                    val mergeResult = SyncMergeEngine.mergeRemote(latestLocal, remoteBundle, mergeClock)
-
-                    val statusText = buildString {
-                        append("Synced rev ${remoteBundle.revision}")
-                        if (mergeResult.immediateChanges > 0) {
-                            append(" (+${mergeResult.immediateChanges} applied)")
-                        }
-                        if (mergeResult.queuedChanges > 0) {
-                            append(" (+${mergeResult.queuedChanges} queued)")
-                        }
-                        if (mergeResult.cancelledPending > 0) {
-                            append(" (${mergeResult.cancelledPending} cancelled)")
-                        }
-                    }
-
-                    val finalPolicy = mergeResult.mergedPolicy.copy(
-                        syncConfig = mergeResult.mergedPolicy.syncConfig.copy(
-                            deviceId = cfg.deviceId,
-                            deviceName = cfg.deviceName,
-                            lastSyncEpochMs = mergeClock.epochMs,
-                            lastKnownRevision = remoteBundle.revision,
-                            lastSyncStatus = statusText
-                        )
-                    )
-                    repo.save(finalPolicy)
-                    PolicyEnforcer.reconcile(appContext)
-
-                    SyncRunResult.Success(
-                        revision = remoteBundle.revision,
-                        immediateChanges = mergeResult.immediateChanges,
-                        queuedChanges = mergeResult.queuedChanges,
-                        cancelledPending = mergeResult.cancelledPending
-                    )
-                },
-                onFailure = { err ->
+            val existingSnapshot = policy.groupSnapshot
+            if (!forceFullPull && existingSnapshot != null) {
+                val hbRequest = DeviceHeartbeatRequest(
+                    deviceId = cfg.deviceId,
+                    deviceName = cfg.deviceName,
+                    appVersion = BuildConfig.VERSION_NAME,
+                    lastPulledRevision = cfg.lastKnownRevision
+                )
+                val hbResult = TailscaleSyncClient.sendHeartbeat(cfg.serverUrl, hbRequest)
+                if (hbResult.isFailure) {
+                    val err = hbResult.exceptionOrNull()!!
                     val msg = err.message ?: err.javaClass.simpleName
+                    recordError(repo, msg)
+                    return SyncRunResult.Failed(msg)
+                }
+
+                val hb = hbResult.getOrThrow()
+                if (!GroupSyncEngine.needsPolicyPull(policy, hb)) {
+                    val nowMs = PolicyEnforcer.createClockSnapshot(appContext).epochMs
                     repo.update { current ->
                         current.copy(
                             syncConfig = current.syncConfig.copy(
-                                lastSyncStatus = "Error: $msg"
+                                lastSyncEpochMs = nowMs,
+                                lastSyncStatus = "${existingSnapshot.groupName} • rev ${hb.groupRevision}"
                             )
                         )
                     }
+                    return SyncRunResult.Success(
+                        groupId = hb.groupId,
+                        groupName = existingSnapshot.groupName,
+                        revision = hb.groupRevision,
+                        updated = false
+                    )
+                }
+            }
+
+            val pullResult = TailscaleSyncClient.fetchDevicePolicy(
+                serverUrl = cfg.serverUrl,
+                deviceId = cfg.deviceId,
+                deviceName = cfg.deviceName,
+                appVersion = BuildConfig.VERSION_NAME
+            )
+            return pullResult.fold(
+                onSuccess = { response ->
+                    val nowMs = PolicyEnforcer.createClockSnapshot(appContext).epochMs
+                    var captured: SyncRunResult.Success? = null
+                    repo.update { current ->
+                        val syncResult = GroupSyncEngine.applyPulledPolicy(current, response, nowMs)
+                        captured = SyncRunResult.Success(
+                            groupId = syncResult.groupId,
+                            groupName = syncResult.groupName,
+                            revision = syncResult.groupRevision,
+                            updated = syncResult.changed
+                        )
+                        syncResult.updatedPolicy
+                    }
+                    PolicyEnforcer.reconcile(appContext)
+                    captured ?: SyncRunResult.Failed("Group sync produced no result.")
+                },
+                onFailure = { err ->
+                    val msg = err.message ?: err.javaClass.simpleName
+                    recordError(repo, msg)
                     SyncRunResult.Failed(msg)
                 }
+            )
+        }
+    }
+
+    private fun recordError(repo: PolicyRepository, message: String) {
+        repo.update { current ->
+            current.copy(
+                syncConfig = current.syncConfig.copy(
+                    lastSyncStatus = "Error: $message"
+                )
             )
         }
     }

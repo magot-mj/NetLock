@@ -1,0 +1,50 @@
+[
+  {
+    "name": "same_locked_host",
+    "old": { "mode": "LOCKED_HOST", "hostname": "family.cloudflare-dns.com" },
+    "updated": { "mode": "LOCKED_HOST", "hostname": "family.cloudflare-dns.com" },
+    "expectedTighteningOrEqual": true
+  },
+  {
+    "name": "off_to_system_default",
+    "old": { "mode": "OFF", "hostname": "" },
+    "updated": { "mode": "SYSTEM_DEFAULT", "hostname": "" },
+    "expectedTighteningOrEqual": true
+  },
+  {
+    "name": "off_to_locked_host",
+    "old": { "mode": "OFF", "hostname": "" },
+    "updated": { "mode": "LOCKED_HOST", "hostname": "family.cloudflare-dns.com" },
+    "expectedTighteningOrEqual": true
+  },
+  {
+    "name": "system_default_to_locked_host",
+    "old": { "mode": "SYSTEM_DEFAULT", "hostname": "" },
+    "updated": { "mode": "LOCKED_HOST", "hostname": "family.cloudflare-dns.com" },
+    "expectedTighteningOrEqual": true
+  },
+  {
+    "name": "system_default_to_off",
+    "old": { "mode": "SYSTEM_DEFAULT", "hostname": "" },
+    "updated": { "mode": "OFF", "hostname": "" },
+    "expectedTighteningOrEqual": false
+  },
+  {
+    "name": "locked_host_to_off",
+    "old": { "mode": "LOCKED_HOST", "hostname": "family.cloudflare-dns.com" },
+    "updated": { "mode": "OFF", "hostname": "" },
+    "expectedTighteningOrEqual": false
+  },
+  {
+    "name": "locked_host_to_system_default",
+    "old": { "mode": "LOCKED_HOST", "hostname": "family.cloudflare-dns.com" },
+    "updated": { "mode": "SYSTEM_DEFAULT", "hostname": "" },
+    "expectedTighteningOrEqual": false
+  },
+  {
+    "name": "locked_host_change_hostname",
+    "old": { "mode": "LOCKED_HOST", "hostname": "family.cloudflare-dns.com" },
+    "updated": { "mode": "LOCKED_HOST", "hostname": "dns.quad9.net" },
+    "expectedTighteningOrEqual": false
+  }
+]

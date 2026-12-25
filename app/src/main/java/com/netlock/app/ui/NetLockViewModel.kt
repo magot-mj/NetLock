@@ -22,9 +22,9 @@ import com.netlock.app.model.EvaluationResult
 import com.netlock.app.model.Hardening
 import com.netlock.app.model.NetLockPolicy
 import com.netlock.app.model.PendingChange
-import com.netlock.app.model.PolicyScope
+import com.netlock.app.model.PendingStatus
 import com.netlock.app.model.Schedule
-import com.netlock.app.model.ScopedSetting
+import com.netlock.app.model.ServerPendingItem
 import com.netlock.app.scheduler.PolicyEnforcer
 import com.netlock.app.sync.SyncManager
 import com.netlock.app.sync.SyncRunResult
@@ -37,7 +37,6 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
@@ -51,7 +50,13 @@ data class InstalledAppItem(
 
 data class PendingChangeUiItem(
     val change: PendingChange,
-    val remainingMs: Long
+    val remainingMs: Long?,
+    val isActive: Boolean
+)
+
+data class ServerPendingUiItem(
+    val item: ServerPendingItem,
+    val remainingMs: Long?
 )
 
 data class OneUiDiagnostics(
@@ -65,8 +70,10 @@ data class NetLockUiState(
     val policy: NetLockPolicy = NetLockPolicy(),
     val evaluation: EvaluationResult? = null,
     val pendingWithRemaining: List<PendingChangeUiItem> = emptyList(),
+    val serverPending: List<ServerPendingUiItem> = emptyList(),
     val diagnostics: OneUiDiagnostics = OneUiDiagnostics(),
-    val installedApps: List<InstalledAppItem> = emptyList()
+    val installedApps: List<InstalledAppItem> = emptyList(),
+    val nowEpochMs: Long = System.currentTimeMillis()
 )
 
 class NetLockViewModel(application: Application) : AndroidViewModel(application) {
@@ -80,6 +87,7 @@ class NetLockViewModel(application: Application) : AndroidViewModel(application)
     private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()
 
+    @Volatile
     private var reconcileInFlight = false
     @Volatile
     private var syncInFlight = false
@@ -106,22 +114,38 @@ class NetLockViewModel(application: Application) : AndroidViewModel(application)
         }
 
         val pendingItems = eval.updatedPolicy.pendingChanges.map { change ->
-            val rem = PolicyEvaluator.remainingMs(
-                targetEpochMs = change.effectiveAtMs,
-                durationMs = change.durationMs,
-                createdElapsedMs = change.createdAtElapsedMs,
-                createdBootCount = change.bootCount,
-                clock = clock
-            )
-            PendingChangeUiItem(change = change, remainingMs = rem)
+            val isActive = change.status == PendingStatus.ACTIVE && change.effectiveAtMs != null
+            val rem = if (isActive) {
+                PolicyEvaluator.remainingMs(
+                    targetEpochMs = change.effectiveAtMs!!,
+                    durationMs = change.durationMs,
+                    createdElapsedMs = change.createdAtElapsedMs,
+                    createdBootCount = change.bootCount,
+                    clock = clock
+                )
+            } else {
+                null
+            }
+            PendingChangeUiItem(change = change, remainingMs = rem, isActive = isActive)
+        }
+
+        val serverPendingItems = eval.updatedPolicy.groupSnapshot?.pendingQueue.orEmpty().map { item ->
+            val rem = if (item.status == PendingStatus.ACTIVE && item.effectiveAtMs != null) {
+                (item.effectiveAtMs - clock.epochMs).coerceAtLeast(0L)
+            } else {
+                null
+            }
+            ServerPendingUiItem(item = item, remainingMs = rem)
         }
 
         NetLockUiState(
             policy = eval.updatedPolicy,
             evaluation = eval,
             pendingWithRemaining = pendingItems,
+            serverPending = serverPendingItems,
             diagnostics = diagnostics,
-            installedApps = apps
+            installedApps = apps,
+            nowEpochMs = clock.epochMs
         )
     }.stateIn(
         scope = viewModelScope,
@@ -140,7 +164,7 @@ class NetLockViewModel(application: Application) : AndroidViewModel(application)
         val now = System.currentTimeMillis()
         if (now - lastAutoSyncEpochMs >= 30_000L) {
             lastAutoSyncEpochMs = now
-            triggerSyncAsync(showToast = false)
+            triggerSyncAsync(showToast = false, forceFullPull = false)
         }
     }
 
@@ -174,28 +198,45 @@ class NetLockViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun engageKillSwitch(durationMinutes: Int, allowEssentialApps: Boolean = false) {
+    fun engageKillSwitch(
+        durationMinutes: Int,
+        allowEssentialApps: Boolean = true,
+        suspendNonEssential: Boolean = false
+    ) {
         val durationMs = durationMinutes.toLong() * 60_000L
-        applyMutation(triggerSync = false) { policy, clock ->
+        applyMutation { policy, clock ->
             DelayClassifier.engageOrExtendKillSwitch(
                 policy = policy,
                 durationMs = durationMs,
                 isExtension = false,
                 clock = clock,
-                allowEssentialApps = allowEssentialApps
+                allowEssentialApps = allowEssentialApps,
+                suspendNonEssential = suspendNonEssential
             )
         }
     }
 
     fun extendKillSwitch(additionalMinutes: Int) {
         val durationMs = additionalMinutes.toLong() * 60_000L
-        applyMutation(triggerSync = false) { policy, clock ->
+        applyMutation { policy, clock ->
             DelayClassifier.engageOrExtendKillSwitch(
                 policy = policy,
                 durationMs = durationMs,
                 isExtension = true,
                 clock = clock
             )
+        }
+    }
+
+    fun tightenKillSwitchDisableEssentialApps() {
+        applyMutation { policy, _ ->
+            DelayClassifier.tightenKillSwitchDisableEssentialApps(policy)
+        }
+    }
+
+    fun tightenKillSwitchSuspendNonEssential() {
+        applyMutation { policy, _ ->
+            DelayClassifier.tightenKillSwitchSuspendNonEssential(policy)
         }
     }
 
@@ -233,6 +274,12 @@ class NetLockViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun updateAllowLan(allowLan: Boolean) {
+        applyMutation { policy, clock ->
+            DelayClassifier.requestAllowLanChange(policy, allowLan, clock)
+        }
+    }
+
     fun updatePrivateDns(updated: DnsConfig) {
         applyMutation { policy, clock ->
             DelayClassifier.requestPrivateDnsChange(policy, updated, clock)
@@ -251,16 +298,9 @@ class NetLockViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun changeSettingScope(setting: ScopedSetting, newScope: PolicyScope) {
-        applyMutation { policy, clock ->
-            DelayClassifier.requestScopeChange(policy, setting, newScope, clock)
-        }
-    }
-
     fun updateSyncConfig(
         enabled: Boolean,
         serverUrl: String,
-        authToken: String,
         deviceName: String
     ) {
         viewModelScope.launch(Dispatchers.IO) {
@@ -271,7 +311,7 @@ class NetLockViewModel(application: Application) : AndroidViewModel(application)
                     syncConfig = baseCfg.copy(
                         enabled = enabled,
                         serverUrl = normalizedUrl,
-                        authToken = authToken.trim(),
+                        authToken = "",
                         deviceName = deviceName.trim().ifBlank { baseCfg.deviceName },
                         lastSyncStatus = if (!enabled) "Disabled" else baseCfg.lastSyncStatus
                     )
@@ -279,19 +319,17 @@ class NetLockViewModel(application: Application) : AndroidViewModel(application)
             }
             _snackbarEvents.tryEmit("Tailscale sync settings saved.")
             if (enabled && normalizedUrl.isNotBlank()) {
-                triggerSyncAsync(showToast = true)
+                triggerSyncAsync(showToast = true, forceFullPull = true)
             }
         }
     }
 
-    fun testSyncConnection(serverUrl: String, authToken: String) {
+    fun testSyncConnection(serverUrl: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            val res = TailscaleSyncClient.testConnection(serverUrl, authToken)
+            val res = TailscaleSyncClient.testConnection(serverUrl)
             res.fold(
                 onSuccess = { health ->
-                    _snackbarEvents.tryEmit(
-                        "Connected to sync server (rev ${health.revision})."
-                    )
+                    _snackbarEvents.tryEmit("Connected to server (rev ${health.revision}).")
                 },
                 onFailure = { err ->
                     _snackbarEvents.tryEmit(
@@ -303,7 +341,7 @@ class NetLockViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun syncNow() {
-        triggerSyncAsync(showToast = true)
+        triggerSyncAsync(showToast = true, forceFullPull = true)
     }
 
     fun requestReleaseDeviceOwner() {
@@ -328,18 +366,18 @@ class NetLockViewModel(application: Application) : AndroidViewModel(application)
                 _snackbarEvents.tryEmit("Release delay has not matured yet.")
                 return@launch
             }
-            if (eval.killSwitchActive || eval.activeScheduleIds.isNotEmpty()) {
-                _snackbarEvents.tryEmit("Cannot release while Kill Switch or a Blackout Schedule is active.")
+            if (eval.killSwitchActive || eval.activeScheduleIds.isNotEmpty() || eval.activeGroupScheduleIds.isNotEmpty()) {
+                _snackbarEvents.tryEmit("Cannot release while Kill Switch or a schedule is active.")
                 return@launch
             }
 
             dpc.releaseDeviceOwnerCleanly(eval.updatedPolicy.lastSuspendedPackages)
-            repo.save(
-                eval.updatedPolicy.copy(
+            repo.update { latest ->
+                latest.copy(
                     releaseDeviceOwnerMaturedAtEpochMs = null,
                     lastSuspendedPackages = emptySet()
                 )
-            )
+            }
             PolicyEnforcer.reconcile(appContext)
             _diagnostics.value = readDiagnostics()
             _snackbarEvents.tryEmit("Device Owner released. NetLock can now be uninstalled normally.")
@@ -347,39 +385,53 @@ class NetLockViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun applyMutation(
-        triggerSync: Boolean = true,
         mutate: (NetLockPolicy, com.netlock.app.model.ClockSnapshot) -> MutationOutcome
     ) {
         viewModelScope.launch(Dispatchers.IO) {
             val clock = PolicyEnforcer.createClockSnapshot(appContext)
-            val current = PolicyEvaluator.evaluate(repo.getCurrent(), clock).updatedPolicy
-            when (val outcome = mutate(current, clock)) {
+            var capturedOutcome: MutationOutcome? = null
+            var capturedDelayMinutes = 0
+
+            repo.update { raw ->
+                val current = PolicyEvaluator.evaluate(raw, clock).updatedPolicy
+                capturedDelayMinutes = current.effectiveDelayMinutes()
+                val outcome = mutate(current, clock)
+                capturedOutcome = outcome
+                when (outcome) {
+                    is MutationOutcome.AppliedImmediately -> outcome.policy
+                    is MutationOutcome.QueuedWithDelay -> outcome.policy
+                    is MutationOutcome.Rejected -> raw
+                }
+            }
+
+            when (val outcome = capturedOutcome) {
                 is MutationOutcome.AppliedImmediately -> {
-                    repo.save(outcome.policy)
                     PolicyEnforcer.reconcile(appContext)
                     _diagnostics.value = readDiagnostics()
                     _snackbarEvents.tryEmit(outcome.message)
-                    if (triggerSync) triggerSyncAsync(showToast = false)
                 }
 
                 is MutationOutcome.QueuedWithDelay -> {
-                    repo.save(outcome.policy)
                     PolicyEnforcer.reconcile(appContext)
                     _diagnostics.value = readDiagnostics()
-                    _snackbarEvents.tryEmit(
-                        "Queued (${DelayClassifier.formatMinutes(current.delayMinutes)} delay): ${outcome.change.summary}"
-                    )
-                    if (triggerSync) triggerSyncAsync(showToast = false)
+                    val queueLabel = if (outcome.change.status == PendingStatus.ACTIVE) {
+                        "Queued (${DelayClassifier.formatMinutes(capturedDelayMinutes)} delay)"
+                    } else {
+                        "Queued behind active item"
+                    }
+                    _snackbarEvents.tryEmit("$queueLabel: ${outcome.change.summary}")
                 }
 
                 is MutationOutcome.Rejected -> {
                     _snackbarEvents.tryEmit(outcome.reason)
                 }
+
+                null -> Unit
             }
         }
     }
 
-    private fun triggerSyncAsync(showToast: Boolean) {
+    private fun triggerSyncAsync(showToast: Boolean, forceFullPull: Boolean) {
         if (syncInFlight) return
         val cfg = repo.getCurrent().syncConfig
         if (!cfg.enabled || cfg.serverUrl.isBlank()) {
@@ -391,11 +443,11 @@ class NetLockViewModel(application: Application) : AndroidViewModel(application)
         syncInFlight = true
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                when (val result = SyncManager.syncNow(appContext)) {
+                when (val result = SyncManager.syncNow(appContext, forceFullPull = forceFullPull)) {
                     is SyncRunResult.Success -> {
                         _diagnostics.value = readDiagnostics()
                         if (showToast) {
-                            _snackbarEvents.tryEmit("Synced (rev ${result.revision}).")
+                            _snackbarEvents.tryEmit("Synced ${result.groupName} (rev ${result.revision}).")
                         }
                     }
 

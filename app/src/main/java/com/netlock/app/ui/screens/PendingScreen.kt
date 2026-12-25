@@ -40,8 +40,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.netlock.app.BuildConfig
 import com.netlock.app.domain.DelayClassifier
+import com.netlock.app.model.MAX_DELAY_MINUTES
 import com.netlock.app.model.MIN_SELECTABLE_DELAY_MINUTES
-import com.netlock.app.model.PolicyScope
+import com.netlock.app.model.PendingStatus
 import com.netlock.app.ui.NetLockUiState
 import com.netlock.app.ui.NetLockViewModel
 
@@ -50,18 +51,22 @@ import com.netlock.app.ui.NetLockViewModel
 fun PendingScreen(
     uiState: NetLockUiState,
     onChangeDelay: (Int) -> Unit,
-    onChangeDelayScope: (PolicyScope) -> Unit,
     onCancelPending: (String) -> Unit,
     onConfirmReleaseDeviceOwner: () -> Unit,
     onCancelMaturedRelease: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val currentDelay = uiState.policy.delayMinutes
+    val effectiveDelay = uiState.evaluation?.effectiveDelayMinutes ?: uiState.policy.effectiveDelayMinutes()
+    val groupSnapshot = uiState.policy.groupSnapshot
+    val groupDelay = groupSnapshot?.policy?.delayMinutes ?: 0
+
     var selectedDelay by remember(currentDelay) { mutableIntStateOf(currentDelay) }
     var customDelayText by remember { mutableStateOf("") }
 
     val targetDelay = customDelayText.toIntOrNull() ?: selectedDelay
-    val isIncreasing = targetDelay > currentDelay || currentDelay == 0
+    val targetValid = targetDelay in MIN_SELECTABLE_DELAY_MINUTES..MAX_DELAY_MINUTES
+    val isIncreasing = targetDelay > currentDelay || effectiveDelay == 0
 
     Column(
         modifier = modifier
@@ -87,26 +92,18 @@ fun PendingScreen(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = DelayClassifier.formatMinutes(currentDelay),
+                        text = DelayClassifier.formatMinutes(effectiveDelay),
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.Bold
                     )
                 }
 
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    FilterChip(
-                        selected = uiState.policy.delayScope == PolicyScope.LOCAL,
-                        onClick = { onChangeDelayScope(PolicyScope.LOCAL) },
-                        label = { Text("This Device") }
-                    )
-                    FilterChip(
-                        selected = uiState.policy.delayScope == PolicyScope.ALL_DEVICES,
-                        onClick = { onChangeDelayScope(PolicyScope.ALL_DEVICES) },
-                        label = { Text("All Devices") }
+                if (groupSnapshot != null && groupDelay > currentDelay) {
+                    Text(
+                        text = "Local ${DelayClassifier.formatMinutes(currentDelay)} • [Group: ${groupSnapshot.groupName}] ${DelayClassifier.formatMinutes(groupDelay)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
                     )
                 }
 
@@ -134,17 +131,18 @@ fun PendingScreen(
                 OutlinedTextField(
                     value = customDelayText,
                     onValueChange = { input ->
-                        customDelayText = input.filter { it.isDigit() }.take(5)
+                        customDelayText = input.filter { it.isDigit() }.take(4)
                     },
-                    label = { Text("Custom (min)") },
+                    label = { Text("Custom (min, max $MAX_DELAY_MINUTES)") },
                     singleLine = true,
+                    isError = customDelayText.isNotBlank() && !targetValid,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.fillMaxWidth()
                 )
 
                 Button(
                     onClick = { onChangeDelay(targetDelay) },
-                    enabled = targetDelay >= MIN_SELECTABLE_DELAY_MINUTES && targetDelay != currentDelay,
+                    enabled = targetValid && targetDelay != currentDelay,
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
@@ -213,7 +211,7 @@ fun PendingScreen(
             }
         }
 
-        // Pending Changes Queue
+        // Local FIFO Pending Queue
         Text(
             text = "Pending (${uiState.pendingWithRemaining.size})",
             style = MaterialTheme.typography.titleMedium,
@@ -230,7 +228,7 @@ fun PendingScreen(
                 )
             }
         } else {
-            uiState.pendingWithRemaining.forEach { item ->
+            uiState.pendingWithRemaining.forEachIndexed { idx, item ->
                 ElevatedCard(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier
@@ -240,22 +238,69 @@ fun PendingScreen(
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            val scopePrefix = if (item.change.scope == PolicyScope.ALL_DEVICES) "[All Devices] " else ""
                             Text(
-                                text = "$scopePrefix${item.change.summary}",
+                                text = "#${idx + 1} ${item.change.summary}",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
-                                text = NetLockViewModel.formatCountdown(item.remainingMs),
+                                text = if (item.isActive && item.remainingMs != null) {
+                                    "ACTIVE • ${NetLockViewModel.formatCountdown(item.remainingMs)}"
+                                } else {
+                                    "QUEUED (paused)"
+                                },
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontFamily = FontFamily.Monospace,
-                                color = MaterialTheme.colorScheme.primary
+                                color = if (item.isActive) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
                             )
                         }
                         IconButton(onClick = { onCancelPending(item.change.id) }) {
                             Icon(Icons.Rounded.Close, contentDescription = "Cancel")
                         }
+                    }
+                }
+            }
+        }
+
+        // Read-only Server Group Pending Queue
+        if (uiState.serverPending.isNotEmpty() && groupSnapshot != null) {
+            Text(
+                text = "Group Pending (${uiState.serverPending.size})",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+            uiState.serverPending.forEachIndexed { idx, entry ->
+                ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "[Group: ${groupSnapshot.groupName}] #${idx + 1} ${entry.item.summary}",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        val isActive = entry.item.status == PendingStatus.ACTIVE && entry.remainingMs != null
+                        Text(
+                            text = if (isActive) {
+                                "ACTIVE • ${NetLockViewModel.formatCountdown(entry.remainingMs!!)}"
+                            } else {
+                                "QUEUED (paused)"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontFamily = FontFamily.Monospace,
+                            color = if (isActive) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
                     }
                 }
             }

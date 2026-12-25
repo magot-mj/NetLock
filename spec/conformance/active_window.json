@@ -1,0 +1,96 @@
+[
+  {
+    "name": "same_day_before_start",
+    "schedule": { "id": "s", "name": "Work", "enabled": true, "daysOfWeek": [1], "startMin": 540, "endMin": 1020, "blockAllInternet": true, "allowEssentialApps": true, "suspendNonEssential": false, "blockedPackages": [], "expiresAtMs": 0, "updatedAtMs": 0 },
+    "nowIso": "2026-12-14T08:59:00Z",
+    "timezone": "UTC",
+    "expectedActive": false,
+    "expectedBounded": false
+  },
+  {
+    "name": "same_day_at_start_inclusive",
+    "schedule": { "id": "s", "name": "Work", "enabled": true, "daysOfWeek": [1], "startMin": 540, "endMin": 1020, "blockAllInternet": true, "allowEssentialApps": true, "suspendNonEssential": false, "blockedPackages": [], "expiresAtMs": 0, "updatedAtMs": 0 },
+    "nowIso": "2026-12-14T09:00:00Z",
+    "timezone": "UTC",
+    "expectedActive": true,
+    "expectedBounded": true,
+    "expectedEndIso": "2026-12-14T17:00:00Z"
+  },
+  {
+    "name": "same_day_at_end_exclusive",
+    "schedule": { "id": "s", "name": "Work", "enabled": true, "daysOfWeek": [1], "startMin": 540, "endMin": 1020, "blockAllInternet": true, "allowEssentialApps": true, "suspendNonEssential": false, "blockedPackages": [], "expiresAtMs": 0, "updatedAtMs": 0 },
+    "nowIso": "2026-12-14T17:00:00Z",
+    "timezone": "UTC",
+    "expectedActive": false,
+    "expectedBounded": false
+  },
+  {
+    "name": "overnight_evening_half",
+    "schedule": { "id": "s", "name": "Bed", "enabled": true, "daysOfWeek": [1], "startMin": 1350, "endMin": 420, "blockAllInternet": true, "allowEssentialApps": true, "suspendNonEssential": false, "blockedPackages": [], "expiresAtMs": 0, "updatedAtMs": 0 },
+    "nowIso": "2026-12-14T23:15:00Z",
+    "timezone": "UTC",
+    "expectedActive": true,
+    "expectedBounded": true,
+    "expectedEndIso": "2026-12-15T07:00:00Z"
+  },
+  {
+    "name": "overnight_post_midnight_half",
+    "schedule": { "id": "s", "name": "Bed", "enabled": true, "daysOfWeek": [1], "startMin": 1350, "endMin": 420, "blockAllInternet": true, "allowEssentialApps": true, "suspendNonEssential": false, "blockedPackages": [], "expiresAtMs": 0, "updatedAtMs": 0 },
+    "nowIso": "2026-12-15T03:00:00Z",
+    "timezone": "UTC",
+    "expectedActive": true,
+    "expectedBounded": true,
+    "expectedEndIso": "2026-12-15T07:00:00Z"
+  },
+  {
+    "name": "overnight_end_exclusive",
+    "schedule": { "id": "s", "name": "Bed", "enabled": true, "daysOfWeek": [1], "startMin": 1350, "endMin": 420, "blockAllInternet": true, "allowEssentialApps": true, "suspendNonEssential": false, "blockedPackages": [], "expiresAtMs": 0, "updatedAtMs": 0 },
+    "nowIso": "2026-12-15T07:00:00Z",
+    "timezone": "UTC",
+    "expectedActive": false,
+    "expectedBounded": false
+  },
+  {
+    "name": "multi_day_24h_ends_wed_midnight",
+    "schedule": { "id": "s", "name": "TwoDays", "enabled": true, "daysOfWeek": [1, 2], "startMin": 0, "endMin": 0, "blockAllInternet": true, "allowEssentialApps": true, "suspendNonEssential": false, "blockedPackages": [], "expiresAtMs": 0, "updatedAtMs": 0 },
+    "nowIso": "2026-12-14T10:00:00Z",
+    "timezone": "UTC",
+    "expectedActive": true,
+    "expectedBounded": true,
+    "expectedEndIso": "2026-12-16T00:00:00Z"
+  },
+  {
+    "name": "continuous_24x7_unbounded",
+    "schedule": { "id": "s", "name": "Always", "enabled": true, "daysOfWeek": [1, 2, 3, 4, 5, 6, 7], "startMin": 0, "endMin": 0, "blockAllInternet": true, "allowEssentialApps": true, "suspendNonEssential": false, "blockedPackages": [], "expiresAtMs": 0, "updatedAtMs": 0 },
+    "nowIso": "2026-12-14T10:00:00Z",
+    "timezone": "UTC",
+    "expectedActive": true,
+    "expectedBounded": false
+  },
+  {
+    "name": "expired_schedule_inactive",
+    "schedule": { "id": "s", "name": "Expired", "enabled": true, "daysOfWeek": [1], "startMin": 540, "endMin": 1020, "blockAllInternet": true, "allowEssentialApps": true, "suspendNonEssential": false, "blockedPackages": [], "expiresAtMs": 1797242400000, "updatedAtMs": 0 },
+    "nowIso": "2026-12-14T10:00:00Z",
+    "timezone": "UTC",
+    "expectedActive": false,
+    "expectedBounded": false
+  },
+  {
+    "name": "mid_window_expiry_clamps_end",
+    "schedule": { "id": "s", "name": "Clamped", "enabled": true, "daysOfWeek": [1], "startMin": 540, "endMin": 1020, "blockAllInternet": true, "allowEssentialApps": true, "suspendNonEssential": false, "blockedPackages": [], "expiresAtMs": 1797253200000, "updatedAtMs": 0 },
+    "nowIso": "2026-12-14T10:00:00Z",
+    "timezone": "UTC",
+    "expectedActive": true,
+    "expectedBounded": true,
+    "expectedEndIso": "2026-12-14T13:00:00Z"
+  },
+  {
+    "name": "vancouver_timezone_overnight",
+    "schedule": { "id": "s", "name": "VanBed", "enabled": true, "daysOfWeek": [1], "startMin": 1320, "endMin": 360, "blockAllInternet": true, "allowEssentialApps": true, "suspendNonEssential": false, "blockedPackages": [], "expiresAtMs": 0, "updatedAtMs": 0 },
+    "nowIso": "2026-12-15T06:30:00Z",
+    "timezone": "America/Vancouver",
+    "expectedActive": true,
+    "expectedBounded": true,
+    "expectedEndIso": "2026-12-15T13:00:00Z"
+  }
+]

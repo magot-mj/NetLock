@@ -1,0 +1,71 @@
+{
+  "devicePolicy": {
+    "serverTimeMs": 1797662120919,
+    "deviceId": "uuid-s23",
+    "groupId": "phones",
+    "groupName": "Phones",
+    "timezone": "America/Vancouver",
+    "groupRevision": 7,
+    "policy": {
+      "delayMinutes": 90,
+      "schedules": {
+        "bed": {
+          "id": "bed",
+          "name": "Bedtime",
+          "enabled": true,
+          "daysOfWeek": [1, 2, 3, 4, 5],
+          "startMin": 1350,
+          "endMin": 390,
+          "blockAllInternet": true,
+          "allowEssentialApps": false,
+          "suspendNonEssential": true,
+          "blockedPackages": ["com.instagram.android"],
+          "expiresAtMs": 1800254120919,
+          "updatedAtMs": 1797662000000
+        }
+      },
+      "hardening": {
+        "lockVpn": false,
+        "lockPrivateDns": true,
+        "lockDateTime": true,
+        "blockSafeBoot": true,
+        "blockAddUser": true,
+        "blockDebugging": false,
+        "blockFactoryReset": false
+      },
+      "dns": {
+        "mode": "LOCKED_HOST",
+        "hostname": "dns.quad9.net"
+      },
+      "allowedPackages": ["com.google.android.apps.maps"],
+      "allowLan": true
+    },
+    "pendingQueue": [
+      {
+        "id": "p-move-1",
+        "summary": "Move device s23 to default",
+        "dedupKey": "device_group:uuid-s23",
+        "status": "ACTIVE",
+        "createdAtMs": 1797662100000,
+        "startedAtMs": 1797662100000,
+        "effectiveAtMs": 1797667500000,
+        "action": {
+          "type": "loosen_device_group",
+          "deviceId": "uuid-s23",
+          "targetGroupId": "default"
+        }
+      }
+    ]
+  },
+  "heartbeat": {
+    "ok": true,
+    "serverTimeMs": 1797662200000,
+    "groupId": "phones",
+    "groupRevision": 7
+  },
+  "health": {
+    "ok": true,
+    "serverTimeMs": 1797662200000,
+    "revision": 12
+  }
+}

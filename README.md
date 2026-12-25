@@ -50,12 +50,16 @@ Then on each phone, open **NetLock → Settings → Tailscale Sync**:
 
 This project targets **Java 17**, **compileSdk 35**, **minSdk 29 (Android 10)**.
 
-```powershell
-gradle assembleDebug testDebugUnitTest
+For real phones, build and install the signed **release** APK (`testOnly="false"`, production `60m` / `15m` delays):
+
+```sh
+./gradlew assembleRelease testDebugUnitTest
 ```
 
-The debug APK is written to:
-`app/build/outputs/apk/debug/app-debug.apk`
+The release APK is written to:
+`app/build/outputs/apk/release/app-release.apk`
+
+> **Do not use `app-debug.apk` on real phones.** Debug builds set `android:testOnly="true"` (allowing instant Device Owner bypass via `adb shell dpm remove-active-admin`), shorten debug defaults to `1m`, and use a different signing keystore that cannot upgrade in place over a release install.
 
 ## Samsung One UI Device Owner Provisioning Guide (ADB)
 
@@ -71,7 +75,7 @@ Android only allows provisioning a Device Owner when no accounts or secondary us
    Only User `0` and `Accounts: 0` should appear.
 4. Install NetLock:
    ```powershell
-   adb install -r app/build/outputs/apk/debug/app-debug.apk
+   adb install -r app/build/outputs/apk/release/app-release.apk
    ```
 5. Provision NetLock as Device Owner:
    ```powershell

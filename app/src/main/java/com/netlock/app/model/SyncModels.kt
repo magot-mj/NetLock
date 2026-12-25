@@ -3,54 +3,48 @@ package com.netlock.app.model
 import kotlinx.serialization.Serializable
 
 @Serializable
-data class SyncedPendingIntent(
+data class ServerPendingItem(
     val id: String,
     val summary: String,
-    val createdAtMs: Long,
-    val action: PendingAction
+    val dedupKey: String = "",
+    val status: PendingStatus = PendingStatus.QUEUED,
+    val createdAtMs: Long = 0L,
+    val startedAtMs: Long? = null,
+    val effectiveAtMs: Long? = null
 )
 
 @Serializable
-data class SyncPushPayload(
+data class GroupSnapshot(
+    val groupId: String = "",
+    val groupName: String = "",
+    val timezone: String = "",
+    val groupRevision: Long = 0L,
+    val pulledAtEpochMs: Long = 0L,
+    val policy: GroupPolicy = GroupPolicy(),
+    val pendingQueue: List<ServerPendingItem> = emptyList()
+)
+
+@Serializable
+data class DevicePolicyResponse(
+    val serverTimeMs: Long = 0L,
+    val deviceId: String = "",
+    val groupId: String = "default",
+    val groupName: String = "Default",
+    val timezone: String = "",
+    val groupRevision: Long = 0L,
+    val policy: GroupPolicy = GroupPolicy(),
+    val pendingQueue: List<ServerPendingItem> = emptyList()
+)
+
+@Serializable
+data class DeviceHeartbeatRequest(
     val deviceId: String,
     val deviceName: String,
-    val pushedAtEpochMs: Long,
-    val schedules: List<Schedule> = emptyList(),
-    val deletedScheduleIds: Map<String, Long> = emptyMap(),
-    val delayMinutes: Int? = null,
-    val delayUpdatedAtEpochMs: Long? = null,
-    val hardening: Hardening? = null,
-    val hardeningUpdatedAtEpochMs: Long? = null,
-    val dns: DnsConfig? = null,
-    val privateDnsUpdatedAtEpochMs: Long? = null,
-    val allowedPackages: Set<String>? = null,
-    val allowedInternetAppsUpdatedAtEpochMs: Long? = null,
-    val pendingIntents: List<SyncedPendingIntent> = emptyList(),
-    val cancelledPendingIds: Map<String, Long> = emptyMap()
+    val appVersion: String,
+    val lastPulledRevision: Long? = null
 )
 
 @Serializable
-data class SyncedPolicyBundle(
-    val revision: Long = 0L,
-    val serverTimeMs: Long = 0L,
-    val schedules: List<Schedule> = emptyList(),
-    val deletedScheduleIds: Map<String, Long> = emptyMap(),
-    val delayMinutes: Int? = null,
-    val delayUpdatedAtEpochMs: Long = 0L,
-    val hardening: Hardening? = null,
-    val hardeningUpdatedAtEpochMs: Long = 0L,
-    val dns: DnsConfig? = null,
-    val privateDnsUpdatedAtEpochMs: Long = 0L,
-    val allowedPackages: Set<String>? = null,
-    val allowedInternetAppsUpdatedAtEpochMs: Long = 0L,
-    val pendingIntents: List<SyncedPendingIntent> = emptyList(),
-    val cancelledPendingIds: Map<String, Long> = emptyMap(),
-    val knownDevices: Map<String, Long> = emptyMap()
-)
-
-@Serializable
-data class HealthResponse(
-    val ok: Boolean,
-    val serverTimeMs: Long = 0L,
-    val revision: Long = 0L
+data class ServerErrorResponse(
+    val error: String = ""
 )

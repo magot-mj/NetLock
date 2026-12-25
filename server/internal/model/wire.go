@@ -4,12 +4,6 @@ type ErrorResponse struct {
 	Error string `json:"error"`
 }
 
-type HealthResponse struct {
-	Ok           bool  `json:"ok"`
-	ServerTimeMs int64 `json:"serverTimeMs"`
-	Revision     int64 `json:"revision"`
-}
-
 type DevicePolicyResponse struct {
 	ServerTimeMs  int64           `json:"serverTimeMs"`
 	DeviceId      string          `json:"deviceId"`
@@ -26,13 +20,6 @@ type DeviceHeartbeatRequest struct {
 	DeviceName         string `json:"deviceName"`
 	AppVersion         string `json:"appVersion"`
 	LastPulledRevision *int64 `json:"lastPulledRevision"`
-}
-
-type DeviceHeartbeatResponse struct {
-	Ok            bool   `json:"ok"`
-	ServerTimeMs  int64  `json:"serverTimeMs"`
-	GroupId       string `json:"groupId"`
-	GroupRevision int64  `json:"groupRevision"`
 }
 
 type AdminStatusResponse struct {

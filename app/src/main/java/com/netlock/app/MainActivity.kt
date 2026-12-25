@@ -33,7 +33,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
-import com.netlock.app.model.ScopedSetting
 import com.netlock.app.ui.NetLockViewModel
 import com.netlock.app.ui.screens.ControlScreen
 import com.netlock.app.ui.screens.PendingScreen
@@ -84,6 +83,7 @@ private fun NetLockRoot(viewModel: NetLockViewModel) {
     }
 
     val pendingBadgeCount = uiState.pendingWithRemaining.size +
+        uiState.serverPending.size +
         if (uiState.policy.releaseDeviceOwnerMaturedAtEpochMs != null) 1 else 0
 
     Scaffold(
@@ -119,6 +119,8 @@ private fun NetLockRoot(viewModel: NetLockViewModel) {
                 uiState = uiState,
                 onEngageKillSwitch = viewModel::engageKillSwitch,
                 onExtendKillSwitch = viewModel::extendKillSwitch,
+                onTightenDisableEssential = viewModel::tightenKillSwitchDisableEssentialApps,
+                onTightenSuspendNonEssential = viewModel::tightenKillSwitchSuspendNonEssential,
                 onRefreshStatus = viewModel::refreshStatus,
                 onShowMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
                 modifier = Modifier.padding(innerPadding)
@@ -135,9 +137,6 @@ private fun NetLockRoot(viewModel: NetLockViewModel) {
             NetLockTab.PENDING -> PendingScreen(
                 uiState = uiState,
                 onChangeDelay = viewModel::changeDelay,
-                onChangeDelayScope = { scopeValue ->
-                    viewModel.changeSettingScope(ScopedSetting.DELAY, scopeValue)
-                },
                 onCancelPending = viewModel::cancelPendingChange,
                 onConfirmReleaseDeviceOwner = viewModel::confirmReleaseDeviceOwner,
                 onCancelMaturedRelease = viewModel::cancelMaturedDeviceOwnerRelease,
@@ -147,9 +146,9 @@ private fun NetLockRoot(viewModel: NetLockViewModel) {
             NetLockTab.SETTINGS -> SettingsScreen(
                 uiState = uiState,
                 onUpdateHardening = viewModel::updateHardening,
+                onUpdateAllowLan = viewModel::updateAllowLan,
                 onUpdatePrivateDns = viewModel::updatePrivateDns,
                 onUpdateAllowedInternetApps = viewModel::updateAllowedInternetApps,
-                onChangeSettingScope = viewModel::changeSettingScope,
                 onUpdateSyncConfig = viewModel::updateSyncConfig,
                 onTestSyncConnection = viewModel::testSyncConnection,
                 onSyncNow = viewModel::syncNow,

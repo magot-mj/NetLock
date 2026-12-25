@@ -1,0 +1,125 @@
+{
+  "goPackage": "model",
+  "kotlinPackage": "com.netlock.app.model",
+  "constants": [
+    {
+      "goName": "MaxDelayMinutes",
+      "ktName": "MAX_DELAY_MINUTES",
+      "type": "int",
+      "value": "1440"
+    },
+    {
+      "goName": "DefaultScheduleExpiryDays",
+      "ktName": "DEFAULT_SCHEDULE_EXPIRY_DAYS",
+      "type": "int",
+      "value": "30"
+    },
+    {
+      "goName": "MaxScheduleExpiryDays",
+      "ktName": "MAX_SCHEDULE_EXPIRY_DAYS",
+      "type": "int",
+      "value": "90"
+    },
+    {
+      "goName": "DayMs",
+      "ktName": "DAY_MS",
+      "type": "int64",
+      "value": "86400000"
+    },
+    {
+      "goName": "DefaultScheduleExpiryMs",
+      "ktName": "DEFAULT_SCHEDULE_EXPIRY_MS",
+      "type": "int64",
+      "value": "2592000000"
+    },
+    {
+      "goName": "MaxScheduleExpiryMs",
+      "ktName": "MAX_SCHEDULE_EXPIRY_MS",
+      "type": "int64",
+      "value": "7776000000"
+    }
+  ],
+  "enums": [
+    {
+      "name": "DnsMode",
+      "values": [
+        { "goName": "DnsSystemDefault", "value": "SYSTEM_DEFAULT" },
+        { "goName": "DnsOff", "value": "OFF" },
+        { "goName": "DnsLockedHost", "value": "LOCKED_HOST" }
+      ]
+    },
+    {
+      "name": "PendingStatus",
+      "values": [
+        { "goName": "PendingStatusActive", "value": "ACTIVE" },
+        { "goName": "PendingStatusQueued", "value": "QUEUED" }
+      ]
+    }
+  ],
+  "structs": [
+    {
+      "name": "Hardening",
+      "fields": [
+        { "name": "lockVpn", "type": "bool", "ktDefault": "false" },
+        { "name": "lockPrivateDns", "type": "bool", "ktDefault": "true" },
+        { "name": "lockDateTime", "type": "bool", "ktDefault": "true" },
+        { "name": "blockSafeBoot", "type": "bool", "ktDefault": "true" },
+        { "name": "blockAddUser", "type": "bool", "ktDefault": "true" },
+        { "name": "blockDebugging", "type": "bool", "ktDefault": "false" },
+        { "name": "blockFactoryReset", "type": "bool", "ktDefault": "false" }
+      ]
+    },
+    {
+      "name": "DnsConfig",
+      "fields": [
+        { "name": "mode", "type": "DnsMode", "ktDefault": "DnsMode.SYSTEM_DEFAULT" },
+        { "name": "hostname", "type": "string", "ktDefault": "\"\"" }
+      ]
+    },
+    {
+      "name": "Schedule",
+      "fields": [
+        { "name": "id", "type": "string" },
+        { "name": "name", "type": "string" },
+        { "name": "enabled", "type": "bool", "ktDefault": "true" },
+        { "name": "daysOfWeek", "type": "set<int>" },
+        { "name": "startMin", "type": "int" },
+        { "name": "endMin", "type": "int" },
+        { "name": "blockAllInternet", "type": "bool", "ktDefault": "true" },
+        { "name": "allowEssentialApps", "type": "bool", "ktDefault": "true" },
+        { "name": "suspendNonEssential", "type": "bool", "ktDefault": "false" },
+        { "name": "blockedPackages", "type": "set<string>", "ktDefault": "emptySet()" },
+        { "name": "expiresAtMs", "type": "int64", "ktDefault": "0L" },
+        { "name": "updatedAtMs", "type": "int64", "ktDefault": "0L" }
+      ]
+    },
+    {
+      "name": "GroupPolicy",
+      "fields": [
+        { "name": "delayMinutes", "type": "int", "ktDefault": "60" },
+        { "name": "schedules", "type": "map<string,Schedule>", "ktDefault": "emptyMap()" },
+        { "name": "hardening", "type": "Hardening", "ktDefault": "Hardening()" },
+        { "name": "dns", "type": "DnsConfig", "ktDefault": "DnsConfig()" },
+        { "name": "allowedPackages", "type": "set<string>", "ktDefault": "emptySet()" },
+        { "name": "allowLan", "type": "bool", "ktDefault": "false" }
+      ]
+    },
+    {
+      "name": "HealthResponse",
+      "fields": [
+        { "name": "ok", "type": "bool" },
+        { "name": "serverTimeMs", "type": "int64", "ktDefault": "0L" },
+        { "name": "revision", "type": "int64", "ktDefault": "0L" }
+      ]
+    },
+    {
+      "name": "DeviceHeartbeatResponse",
+      "fields": [
+        { "name": "ok", "type": "bool", "ktDefault": "true" },
+        { "name": "serverTimeMs", "type": "int64", "ktDefault": "0L" },
+        { "name": "groupId", "type": "string", "ktDefault": "\"default\"" },
+        { "name": "groupRevision", "type": "int64", "ktDefault": "0L" }
+      ]
+    }
+  ]
+}

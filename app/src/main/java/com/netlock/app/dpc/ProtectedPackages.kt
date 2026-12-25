@@ -2,6 +2,7 @@ package com.netlock.app.dpc
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Telephony
@@ -72,6 +73,32 @@ object ProtectedPackages {
         if (packages.isEmpty()) return emptySet()
         val protected = getProtectedSet(context)
         return packages.filterTo(mutableSetOf()) { it.isNotBlank() && it !in protected }
+    }
+
+    fun getNonEssentialSuspendablePackages(
+        context: Context,
+        exemptPackages: Set<String>
+    ): Set<String> {
+        val pm = context.packageManager
+        val protected = getProtectedSet(context)
+        val installed = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0L))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getInstalledApplications(0)
+            }
+        }.getOrDefault(emptyList())
+
+        return installed.asSequence()
+            .filter { info ->
+                info.packageName !in protected &&
+                    info.packageName !in exemptPackages &&
+                    (pm.getLaunchIntentForPackage(info.packageName) != null ||
+                        (info.flags and ApplicationInfo.FLAG_SYSTEM) == 0)
+            }
+            .map { it.packageName }
+            .toSet()
     }
 
     private fun resolveDefaultPackage(pm: PackageManager, intent: Intent): String? {

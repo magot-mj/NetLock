@@ -8,14 +8,21 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.io.FileOutputStream
 
-class PolicyRepository private constructor(context: Context) {
+class PolicyRepository internal constructor(
+    private val storageDir: File
+) {
 
-    private val storageContext: Context =
-        context.applicationContext.createDeviceProtectedStorageContext()
+    private constructor(context: Context) : this(
+        context.applicationContext.createDeviceProtectedStorageContext().filesDir
+    )
 
     private val policyFile: File
-        get() = File(storageContext.filesDir, POLICY_FILENAME)
+        get() = File(storageDir, POLICY_FILENAME)
+
+    private val backupFile: File
+        get() = File(storageDir, BACKUP_FILENAME)
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -48,15 +55,27 @@ class PolicyRepository private constructor(context: Context) {
     }
 
     private fun loadInternal(): NetLockPolicy {
-        val file = policyFile
-        if (!file.exists()) return NetLockPolicy()
+        val primary = tryReadPolicy(policyFile)
+        if (primary != null) return primary
+
+        val backup = tryReadPolicy(backupFile)
+        if (backup != null) {
+            runCatching { Log.w(TAG, "Recovered policy from backup file $BACKUP_FILENAME") }
+            return backup
+        }
+
+        return NetLockPolicy()
+    }
+
+    private fun tryReadPolicy(file: File): NetLockPolicy? {
+        if (!file.exists()) return null
         return try {
             val raw = file.readText(Charsets.UTF_8)
-            if (raw.isBlank()) NetLockPolicy()
+            if (raw.isBlank()) null
             else json.decodeFromString(NetLockPolicy.serializer(), migrateLegacyJson(raw))
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to parse persisted policy, falling back to defaults", e)
-            NetLockPolicy()
+            runCatching { Log.e(TAG, "Failed to parse ${file.name}", e) }
+            null
         }
     }
 
@@ -77,23 +96,49 @@ class PolicyRepository private constructor(context: Context) {
     }
 
     private fun saveInternal(policy: NetLockPolicy) {
-        val dir = storageContext.filesDir
-        if (!dir.exists()) {
-            dir.mkdirs()
+        if (!storageDir.exists()) {
+            storageDir.mkdirs()
         }
+        val serialized = json.encodeToString(NetLockPolicy.serializer(), policy).toByteArray(Charsets.UTF_8)
         val target = policyFile
-        val tmp = File(dir, "$POLICY_FILENAME.tmp")
-        val serialized = json.encodeToString(NetLockPolicy.serializer(), policy)
-        tmp.writeText(serialized, Charsets.UTF_8)
+        val tmp = File(storageDir, "$POLICY_FILENAME.tmp")
+        writeFileFsynced(tmp, serialized)
+
+        // Snapshot current valid primary to .bak (fsynced) before replacing primary.
+        if (target.exists() && target.length() > 0L) {
+            val bakTmp = File(storageDir, "$BACKUP_FILENAME.tmp")
+            val prevBytes = runCatching { target.readBytes() }.getOrNull()
+            if (prevBytes != null && prevBytes.isNotEmpty()) {
+                runCatching {
+                    writeFileFsynced(bakTmp, prevBytes)
+                    if (!bakTmp.renameTo(backupFile)) {
+                        bakTmp.copyTo(backupFile, overwrite = true)
+                        bakTmp.delete()
+                    }
+                }.onFailure {
+                    runCatching { Log.w(TAG, "Failed to update backup policy file", it) }
+                }
+            }
+        }
+
         if (!tmp.renameTo(target)) {
             tmp.copyTo(target, overwrite = true)
             tmp.delete()
         }
     }
 
+    private fun writeFileFsynced(file: File, bytes: ByteArray) {
+        FileOutputStream(file).use { out ->
+            out.write(bytes)
+            out.flush()
+            out.fd.sync()
+        }
+    }
+
     companion object {
         private const val TAG = "PolicyRepository"
         private const val POLICY_FILENAME = "netlock_policy.json"
+        private const val BACKUP_FILENAME = "netlock_policy.json.bak"
 
         @Volatile
         private var instance: PolicyRepository? = null

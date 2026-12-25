@@ -20,11 +20,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -53,13 +55,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
 import com.netlock.app.domain.DelayClassifier
-import com.netlock.app.model.PolicyScope
+import com.netlock.app.domain.PolicyEvaluator
+import com.netlock.app.model.ClockSnapshot
+import com.netlock.app.model.DAY_MS
+import com.netlock.app.model.DEFAULT_SCHEDULE_EXPIRY_DAYS
+import com.netlock.app.model.MAX_SCHEDULE_EXPIRY_DAYS
+import com.netlock.app.model.NetLockPolicy
+import com.netlock.app.model.PendingAction
 import com.netlock.app.model.Schedule
 import com.netlock.app.ui.InstalledAppItem
 import com.netlock.app.ui.NetLockUiState
+import java.time.ZoneId
 import java.util.UUID
 
 private val DAY_LABELS = listOf(
@@ -94,9 +104,15 @@ fun SchedulesScreen(
     var editingIsNew by remember { mutableStateOf(false) }
 
     val activeIds = uiState.evaluation?.activeScheduleIds ?: emptySet()
+    val activeGroupIds = uiState.evaluation?.activeGroupScheduleIds ?: emptySet()
+    val groupSnapshot = uiState.policy.groupSnapshot
+    val groupSchedules = remember(groupSnapshot) {
+        groupSnapshot?.policy?.schedules?.values?.sortedBy { it.name.lowercase() }.orEmpty()
+    }
+    val nowMs = uiState.nowEpochMs
 
     Box(modifier = modifier.fillMaxSize()) {
-        if (uiState.policy.schedules.isEmpty()) {
+        if (uiState.policy.schedules.isEmpty() && groupSchedules.isEmpty()) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -118,12 +134,26 @@ fun SchedulesScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 item { Spacer(Modifier.height(4.dp)) }
+
+                if (groupSchedules.isNotEmpty() && groupSnapshot != null) {
+                    items(groupSchedules, key = { "group:${it.id}" }) { schedule ->
+                        GroupScheduleCard(
+                            schedule = schedule,
+                            groupName = groupSnapshot.groupName,
+                            isActiveNow = schedule.id in activeGroupIds,
+                            nowMs = nowMs
+                        )
+                    }
+                }
+
                 items(uiState.policy.schedules, key = { it.id }) { schedule ->
                     val isActiveNow = schedule.id in activeIds
+                    val isExpired = !schedule.enabled && schedule.expiresAtMs in 1..nowMs
                     ScheduleCard(
                         schedule = schedule,
                         isActiveNow = isActiveNow,
-                        delayMinutes = uiState.policy.delayMinutes,
+                        isExpired = isExpired,
+                        nowMs = nowMs,
                         onToggle = { enabled -> onToggleSchedule(schedule.id, enabled) },
                         onEdit = {
                             editingSchedule = schedule
@@ -146,6 +176,8 @@ fun SchedulesScreen(
                     startMin = 22 * 60 + 30,
                     endMin = 7 * 60,
                     blockAllInternet = true,
+                    allowEssentialApps = true,
+                    suspendNonEssential = false,
                     blockedPackages = emptySet()
                 )
                 editingIsNew = true
@@ -164,7 +196,8 @@ fun SchedulesScreen(
         ScheduleEditorDialog(
             initial = currentEdit,
             original = original,
-            delayMinutes = uiState.policy.delayMinutes,
+            policy = uiState.policy,
+            nowMs = nowMs,
             installedApps = uiState.installedApps,
             onDismiss = { editingSchedule = null },
             onSave = { saved ->
@@ -176,10 +209,74 @@ fun SchedulesScreen(
 }
 
 @Composable
+private fun GroupScheduleCard(
+    schedule: Schedule,
+    groupName: String,
+    isActiveNow: Boolean,
+    nowMs: Long
+) {
+    val isExpired = !schedule.enabled && schedule.expiresAtMs in 1..nowMs
+    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = schedule.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "[Group: $groupName]",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                if (isActiveNow) {
+                    Text(
+                        text = "ACTIVE",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                } else if (isExpired) {
+                    Text(
+                        text = "EXPIRED",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.outline
+                    )
+                } else if (!schedule.enabled) {
+                    Text(
+                        text = "OFF",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.outline
+                    )
+                }
+            }
+            Text(
+                text = formatWindow(schedule.startMin, schedule.endMin),
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Medium
+            )
+            Text(
+                text = formatScheduleSummary(schedule, nowMs),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
 private fun ScheduleCard(
     schedule: Schedule,
     isActiveNow: Boolean,
-    delayMinutes: Int,
+    isExpired: Boolean,
+    nowMs: Long,
     onToggle: (Boolean) -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
@@ -210,6 +307,13 @@ private fun ScheduleCard(
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.error
                             )
+                        } else if (isExpired) {
+                            Text(
+                                text = "EXPIRED",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.outline
+                            )
                         }
                     }
                     Text(
@@ -224,20 +328,8 @@ private fun ScheduleCard(
                 )
             }
 
-            val daysSummary = if (schedule.daysOfWeek.size == 7) {
-                "Every day"
-            } else {
-                schedule.daysOfWeek.sorted().mapNotNull { DAY_SHORT_NAMES[it] }.joinToString(", ")
-            }
-
-            val scopeLabel = if (schedule.scope == PolicyScope.ALL_DEVICES) "All Devices" else "Local"
-            val scopeSummary = buildList {
-                if (schedule.blockAllInternet) add("Internet")
-                if (schedule.blockedPackages.isNotEmpty()) add("${schedule.blockedPackages.size} apps")
-            }.joinToString(" + ")
-
             Text(
-                text = "$daysSummary • $scopeSummary • $scopeLabel",
+                text = formatScheduleSummary(schedule, nowMs),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -246,6 +338,13 @@ private fun ScheduleCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End
             ) {
+                if (isExpired) {
+                    TextButton(onClick = { onToggle(true) }) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null)
+                        Spacer(Modifier.width(4.dp))
+                        Text("Reactivate")
+                    }
+                }
                 TextButton(onClick = onEdit) {
                     Icon(Icons.Rounded.Edit, contentDescription = null)
                     Spacer(Modifier.width(4.dp))
@@ -266,19 +365,41 @@ private fun ScheduleCard(
 private fun ScheduleEditorDialog(
     initial: Schedule,
     original: Schedule?,
-    delayMinutes: Int,
+    policy: NetLockPolicy,
+    nowMs: Long,
     installedApps: List<InstalledAppItem>,
     onDismiss: () -> Unit,
     onSave: (Schedule) -> Unit
 ) {
+    val initialExpiryDays = remember(initial.id, original?.expiresAtMs) {
+        if (original != null && original.expiresAtMs > nowMs) {
+            (((original.expiresAtMs - nowMs) + DAY_MS - 1) / DAY_MS).toInt()
+                .coerceIn(1, MAX_SCHEDULE_EXPIRY_DAYS)
+        } else {
+            DEFAULT_SCHEDULE_EXPIRY_DAYS
+        }
+    }
+
     var name by remember { mutableStateOf(initial.name) }
     var days by remember { mutableStateOf(initial.daysOfWeek) }
     var startMin by remember { mutableIntStateOf(initial.startMin) }
     var endMin by remember { mutableIntStateOf(initial.endMin) }
     var blockAllInternet by remember { mutableStateOf(initial.blockAllInternet) }
+    var allowEssentialApps by remember { mutableStateOf(initial.allowEssentialApps) }
+    var suspendNonEssential by remember { mutableStateOf(initial.suspendNonEssential) }
     var blockedPackages by remember { mutableStateOf(initial.blockedPackages) }
-    var scope by remember { mutableStateOf(initial.scope) }
+    var expiryDays by remember { mutableIntStateOf(initialExpiryDays) }
+    var customExpiryText by remember { mutableStateOf("") }
+    var expiryTouched by remember { mutableStateOf(original == null) }
     var showAppPicker by remember { mutableStateOf(false) }
+
+    val selectedExpiryDays = customExpiryText.toIntOrNull() ?: expiryDays
+    val expiryValid = selectedExpiryDays in 1..MAX_SCHEDULE_EXPIRY_DAYS
+    val draftExpiresAtMs = if (expiryTouched || original == null) {
+        nowMs + selectedExpiryDays.toLong() * DAY_MS
+    } else {
+        original.expiresAtMs
+    }
 
     val draft = initial.copy(
         name = name.trim(),
@@ -286,17 +407,25 @@ private fun ScheduleEditorDialog(
         startMin = startMin,
         endMin = endMin,
         blockAllInternet = blockAllInternet,
+        allowEssentialApps = allowEssentialApps,
+        suspendNonEssential = suspendNonEssential,
         blockedPackages = blockedPackages,
-        scope = scope
+        expiresAtMs = draftExpiresAtMs
     )
 
-    val willQueue = original != null &&
-        delayMinutes > 0 &&
-        !DelayClassifier.isScheduleStrictSuperset(original, draft)
+    val effectiveDelay = policy.effectiveDelayMinutes()
+    val clock = remember(nowMs) {
+        ClockSnapshot(nowMs, 0L, 0, ZoneId.systemDefault())
+    }
+    val isLoosening = original != null && !DelayClassifier.isScheduleStrictSuperset(original, draft)
+    val lockedIn = original != null &&
+        PolicyEvaluator.hasActiveLockIn(policy, PendingAction.LoosenSchedule(draft), clock)
+    val willQueue = isLoosening && (effectiveDelay > 0 || lockedIn)
 
     val isValid = draft.name.isNotBlank() &&
         draft.daysOfWeek.isNotEmpty() &&
-        (draft.blockAllInternet || draft.blockedPackages.isNotEmpty())
+        (draft.blockAllInternet || draft.suspendNonEssential || draft.blockedPackages.isNotEmpty()) &&
+        (!expiryTouched || expiryValid)
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -359,6 +488,23 @@ private fun ScheduleEditorDialog(
                     )
                 }
 
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = allowEssentialApps,
+                        onClick = { allowEssentialApps = !allowEssentialApps },
+                        enabled = blockAllInternet || suspendNonEssential,
+                        label = { Text("Allow essential") }
+                    )
+                    FilterChip(
+                        selected = suspendNonEssential,
+                        onClick = { suspendNonEssential = !suspendNonEssential },
+                        label = { Text("Suspend others") }
+                    )
+                }
+
                 OutlinedButton(
                     onClick = { showAppPicker = true },
                     modifier = Modifier.fillMaxWidth()
@@ -366,27 +512,49 @@ private fun ScheduleEditorDialog(
                     Text("Suspended apps (${blockedPackages.size})")
                 }
 
+                HorizontalDivider()
+
+                Text("Expires in (days)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                 FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    FilterChip(
-                        selected = scope == PolicyScope.LOCAL,
-                        onClick = { scope = PolicyScope.LOCAL },
-                        label = { Text("This Device") }
-                    )
-                    FilterChip(
-                        selected = scope == PolicyScope.ALL_DEVICES,
-                        onClick = { scope = PolicyScope.ALL_DEVICES },
-                        label = { Text("All Devices") }
-                    )
+                    listOf(7, 30, 60, 90).forEach { d ->
+                        FilterChip(
+                            selected = customExpiryText.isBlank() && selectedExpiryDays == d,
+                            onClick = {
+                                expiryDays = d
+                                customExpiryText = ""
+                                expiryTouched = true
+                            },
+                            label = { Text("${d}d") }
+                        )
+                    }
                 }
+                OutlinedTextField(
+                    value = customExpiryText,
+                    onValueChange = { input ->
+                        customExpiryText = input.filter { it.isDigit() }.take(2)
+                        expiryTouched = true
+                    },
+                    label = { Text("Custom days (1–$MAX_SCHEDULE_EXPIRY_DAYS)") },
+                    singleLine = true,
+                    isError = customExpiryText.isNotBlank() && !expiryValid,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth()
+                )
 
                 if (willQueue) {
                     AssistChip(
                         onClick = {},
                         label = {
-                            Text("Queued (${DelayClassifier.formatMinutes(delayMinutes)} delay)")
+                            Text(
+                                if (lockedIn) {
+                                    "Queued (active lock-in)"
+                                } else {
+                                    "Queued (${DelayClassifier.formatMinutes(effectiveDelay)} delay)"
+                                }
+                            )
                         }
                     )
                 }
@@ -418,6 +586,32 @@ private fun ScheduleEditorDialog(
             }
         )
     }
+}
+
+private fun formatScheduleSummary(schedule: Schedule, nowMs: Long): String {
+    val daysSummary = if (schedule.daysOfWeek.size == 7) {
+        "Every day"
+    } else {
+        schedule.daysOfWeek.sorted().mapNotNull { DAY_SHORT_NAMES[it] }.joinToString(", ")
+    }
+    val parts = buildList {
+        if (schedule.blockAllInternet) add("Internet")
+        if ((schedule.blockAllInternet || schedule.suspendNonEssential) && !schedule.allowEssentialApps) {
+            add("No essential")
+        }
+        if (schedule.suspendNonEssential) add("Suspend others")
+        if (schedule.blockedPackages.isNotEmpty()) add("${schedule.blockedPackages.size} apps")
+    }.joinToString(" + ")
+
+    val expirySuffix = when {
+        schedule.expiresAtMs <= 0L -> ""
+        schedule.expiresAtMs <= nowMs -> " • Expired"
+        else -> {
+            val daysLeft = ((schedule.expiresAtMs - nowMs) + DAY_MS - 1) / DAY_MS
+            " • Exp ${daysLeft}d"
+        }
+    }
+    return "$daysSummary • $parts$expirySuffix"
 }
 
 @Composable

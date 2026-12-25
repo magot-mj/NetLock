@@ -1,16 +1,20 @@
 package com.netlock.app.domain
 
 import com.netlock.app.model.ClockSnapshot
+import com.netlock.app.model.DEFAULT_SCHEDULE_EXPIRY_MS
 import com.netlock.app.model.DnsConfig
 import com.netlock.app.model.DnsMode
 import com.netlock.app.model.Hardening
 import com.netlock.app.model.KillSwitchState
+import com.netlock.app.model.MAX_DELAY_MINUTES
+import com.netlock.app.model.MAX_KILL_SWITCH_MS
+import com.netlock.app.model.MAX_SCHEDULE_EXPIRY_MS
 import com.netlock.app.model.NetLockPolicy
 import com.netlock.app.model.PendingAction
 import com.netlock.app.model.PendingChange
-import com.netlock.app.model.PolicyScope
+import com.netlock.app.model.PendingStatus
 import com.netlock.app.model.Schedule
-import com.netlock.app.model.ScopedSetting
+import java.time.ZoneId
 import java.util.UUID
 
 sealed interface MutationOutcome {
@@ -31,7 +35,8 @@ object DelayClassifier {
         isExtension: Boolean,
         clock: ClockSnapshot,
         reason: String = "Kill Switch",
-        allowEssentialApps: Boolean = false
+        allowEssentialApps: Boolean = true,
+        suspendNonEssential: Boolean = false
     ): MutationOutcome {
         if (durationMs < MIN_KILL_SWITCH_MS) {
             return MutationOutcome.Rejected("Kill switch duration must be at least 1 minute.")
@@ -39,6 +44,9 @@ object DelayClassifier {
 
         val existing = policy.killSwitch
         if (existing == null) {
+            if (durationMs > MAX_KILL_SWITCH_MS) {
+                return MutationOutcome.Rejected("Kill switch duration cannot exceed 30 days.")
+            }
             val state = KillSwitchState(
                 startedAtEpochMs = clock.epochMs,
                 endsAtEpochMs = clock.epochMs + durationMs,
@@ -46,7 +54,8 @@ object DelayClassifier {
                 startedAtElapsedMs = clock.elapsedMs,
                 bootCount = clock.bootCount,
                 reason = reason,
-                allowEssentialApps = allowEssentialApps
+                allowEssentialApps = allowEssentialApps,
+                suspendNonEssential = suspendNonEssential
             )
             return MutationOutcome.AppliedImmediately(
                 policy = policy.copy(killSwitch = state),
@@ -62,16 +71,25 @@ object DelayClassifier {
             clock = clock
         )
 
+        // One-way tightening while active: essential true -> false, suspend false -> true.
+        val nextAllowEssential = existing.allowEssentialApps && allowEssentialApps
+        val nextSuspendNonEssential = existing.suspendNonEssential || suspendNonEssential
+
         if (!isExtension) {
             if (durationMs <= currentRemaining) {
                 return MutationOutcome.Rejected(
                     "Kill Switch is already active. You can extend it, not shorten it."
                 )
             }
+            if (durationMs > MAX_KILL_SWITCH_MS) {
+                return MutationOutcome.Rejected("Kill switch total duration cannot exceed 30 days.")
+            }
             val added = durationMs - currentRemaining
             val updated = existing.copy(
                 endsAtEpochMs = maxOf(existing.endsAtEpochMs, clock.epochMs + currentRemaining) + added,
-                durationMs = existing.durationMs + added
+                durationMs = existing.durationMs + added,
+                allowEssentialApps = nextAllowEssential,
+                suspendNonEssential = nextSuspendNonEssential
             )
             return MutationOutcome.AppliedImmediately(
                 policy = policy.copy(killSwitch = updated),
@@ -79,13 +97,42 @@ object DelayClassifier {
             )
         }
 
+        if (durationMs > MAX_KILL_SWITCH_MS - currentRemaining) {
+            return MutationOutcome.Rejected("Kill switch total duration cannot exceed 30 days.")
+        }
         val extended = existing.copy(
             endsAtEpochMs = maxOf(existing.endsAtEpochMs, clock.epochMs + currentRemaining) + durationMs,
-            durationMs = existing.durationMs + durationMs
+            durationMs = existing.durationMs + durationMs,
+            allowEssentialApps = nextAllowEssential,
+            suspendNonEssential = nextSuspendNonEssential
         )
         return MutationOutcome.AppliedImmediately(
             policy = policy.copy(killSwitch = extended),
             message = "Kill Switch extended."
+        )
+    }
+
+    fun tightenKillSwitchDisableEssentialApps(policy: NetLockPolicy): MutationOutcome {
+        val existing = policy.killSwitch
+            ?: return MutationOutcome.Rejected("Kill Switch is not active.")
+        if (!existing.allowEssentialApps) {
+            return MutationOutcome.AppliedImmediately(policy, "Essential apps are already blocked.")
+        }
+        return MutationOutcome.AppliedImmediately(
+            policy = policy.copy(killSwitch = existing.copy(allowEssentialApps = false)),
+            message = "Essential apps blocked for the rest of this Kill Switch."
+        )
+    }
+
+    fun tightenKillSwitchSuspendNonEssential(policy: NetLockPolicy): MutationOutcome {
+        val existing = policy.killSwitch
+            ?: return MutationOutcome.Rejected("Kill Switch is not active.")
+        if (existing.suspendNonEssential) {
+            return MutationOutcome.AppliedImmediately(policy, "Non-essential apps are already suspended.")
+        }
+        return MutationOutcome.AppliedImmediately(
+            policy = policy.copy(killSwitch = existing.copy(suspendNonEssential = true)),
+            message = "Non-essential apps suspended for the rest of this Kill Switch."
         )
     }
 
@@ -97,15 +144,17 @@ object DelayClassifier {
         if (newDelayMinutes < 0) {
             return MutationOutcome.Rejected("Delay cannot be negative.")
         }
+        if (newDelayMinutes > MAX_DELAY_MINUTES) {
+            return MutationOutcome.Rejected("Delay cannot exceed 24 hours ($MAX_DELAY_MINUTES min).")
+        }
         if (newDelayMinutes == policy.delayMinutes) {
             return MutationOutcome.AppliedImmediately(policy, "Delay is already $newDelayMinutes min.")
         }
-        if (newDelayMinutes > policy.delayMinutes || policy.delayMinutes == 0) {
+        val effectiveDelay = policy.effectiveDelayMinutes()
+        if (newDelayMinutes > policy.delayMinutes || effectiveDelay == 0) {
+            val cleaned = cancelByDedupKey(policy.copy(delayMinutes = newDelayMinutes), "delay", clock)
             return MutationOutcome.AppliedImmediately(
-                policy = policy.copy(
-                    delayMinutes = newDelayMinutes,
-                    delayUpdatedAtEpochMs = clock.epochMs
-                ),
+                policy = cleaned,
                 message = "Delay updated to ${formatMinutes(newDelayMinutes)}."
             )
         }
@@ -114,8 +163,7 @@ object DelayClassifier {
             summary = "Reduce delay from ${formatMinutes(policy.delayMinutes)} to ${formatMinutes(newDelayMinutes)}",
             action = PendingAction.DecreaseDelay(newDelayMinutes),
             clock = clock,
-            scope = policy.delayScope,
-            dedupKey = "decrease_delay"
+            dedupKey = "delay"
         )
     }
 
@@ -130,16 +178,32 @@ object DelayClassifier {
         if (schedule.daysOfWeek.isEmpty()) {
             return MutationOutcome.Rejected("Select at least one day of the week.")
         }
-        if (!schedule.blockAllInternet && schedule.blockedPackages.isEmpty()) {
-            return MutationOutcome.Rejected("Choose whole-internet blocking or at least one app.")
+        if (!schedule.blockAllInternet && !schedule.suspendNonEssential && schedule.blockedPackages.isEmpty()) {
+            return MutationOutcome.Rejected("Choose whole-internet blocking, suspend others, or at least one app.")
         }
-        val stamp = clock?.epochMs ?: schedule.updatedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis()
-        val stamped = schedule.copy(updatedAtMs = stamp)
+        val effectiveClock = clock ?: ClockSnapshot(
+            epochMs = schedule.updatedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
+            elapsedMs = 0L,
+            bootCount = 0,
+            zoneId = ZoneId.systemDefault()
+        )
+        val stamp = effectiveClock.epochMs
+        val expiresAt = if (schedule.expiresAtMs <= 0L) {
+            stamp + DEFAULT_SCHEDULE_EXPIRY_MS
+        } else {
+            if (schedule.expiresAtMs <= stamp || schedule.expiresAtMs > stamp + MAX_SCHEDULE_EXPIRY_MS) {
+                return MutationOutcome.Rejected("Schedule expiry must be between 1 and 90 days from now.")
+            }
+            schedule.expiresAtMs
+        }
+        val stamped = schedule.copy(expiresAtMs = expiresAt, updatedAtMs = stamp)
+        val cleaned = cancelByDedupKey(
+            policy = policy.copy(schedules = policy.schedules + stamped),
+            dedupKey = "schedule:${stamped.id}",
+            clock = effectiveClock
+        )
         return MutationOutcome.AppliedImmediately(
-            policy = policy.copy(
-                schedules = policy.schedules + stamped,
-                deletedSyncedScheduleIds = policy.deletedSyncedScheduleIds - stamped.id
-            ),
+            policy = cleaned,
             message = "Schedule '${stamped.name}' added."
         )
     }
@@ -151,18 +215,17 @@ object DelayClassifier {
     ): MutationOutcome {
         val target = policy.schedules.find { it.id == scheduleId }
             ?: return MutationOutcome.Rejected("Schedule not found.")
+        val action = PendingAction.DeleteSchedule(scheduleId)
+        val lockedIn = PolicyEvaluator.hasActiveLockIn(policy, action, clock)
 
-        if (!target.enabled || policy.delayMinutes == 0) {
-            val tombstones = if (target.scope == PolicyScope.ALL_DEVICES) {
-                policy.deletedSyncedScheduleIds + (scheduleId to clock.epochMs)
-            } else {
-                policy.deletedSyncedScheduleIds
-            }
+        if (!target.enabled || (policy.effectiveDelayMinutes() == 0 && !lockedIn)) {
+            val cleaned = cancelByDedupKey(
+                policy = policy.copy(schedules = policy.schedules.filterNot { it.id == scheduleId }),
+                dedupKey = "schedule:$scheduleId",
+                clock = clock
+            )
             return MutationOutcome.AppliedImmediately(
-                policy = policy.copy(
-                    schedules = policy.schedules.filterNot { it.id == scheduleId },
-                    deletedSyncedScheduleIds = tombstones
-                ),
+                policy = cleaned,
                 message = "Schedule '${target.name}' deleted."
             )
         }
@@ -170,10 +233,9 @@ object DelayClassifier {
         return queueChange(
             policy = policy,
             summary = "Delete schedule '${target.name}'",
-            action = PendingAction.DeleteSchedule(scheduleId),
+            action = action,
             clock = clock,
-            scope = target.scope,
-            dedupKey = "delete_schedule:$scheduleId"
+            dedupKey = "schedule:$scheduleId"
         )
     }
 
@@ -190,23 +252,57 @@ object DelayClassifier {
             return MutationOutcome.AppliedImmediately(policy, "No change.")
         }
 
-        if (enable || policy.delayMinutes == 0) {
-            val updated = policy.schedules.map {
-                if (it.id == scheduleId) it.copy(enabled = enable, updatedAtMs = clock.epochMs) else it
+        if (enable) {
+            val refreshedExpiry = if (target.expiresAtMs in 1..clock.epochMs) {
+                clock.epochMs + DEFAULT_SCHEDULE_EXPIRY_MS
+            } else {
+                target.expiresAtMs
             }
-            return MutationOutcome.AppliedImmediately(
+            val updated = policy.schedules.map {
+                if (it.id == scheduleId) {
+                    it.copy(enabled = true, expiresAtMs = refreshedExpiry, updatedAtMs = clock.epochMs)
+                } else {
+                    it
+                }
+            }
+            val cleaned = cancelByDedupKey(
                 policy = policy.copy(schedules = updated),
-                message = if (enable) "Schedule '${target.name}' enabled." else "Schedule '${target.name}' disabled."
+                dedupKey = "schedule:$scheduleId",
+                clock = clock
+            )
+            return MutationOutcome.AppliedImmediately(
+                policy = cleaned,
+                message = if (refreshedExpiry != target.expiresAtMs) {
+                    "Schedule '${target.name}' reactivated for 30 days."
+                } else {
+                    "Schedule '${target.name}' enabled."
+                }
+            )
+        }
+
+        val action = PendingAction.DisableSchedule(scheduleId)
+        val lockedIn = PolicyEvaluator.hasActiveLockIn(policy, action, clock)
+        if (policy.effectiveDelayMinutes() == 0 && !lockedIn) {
+            val updated = policy.schedules.map {
+                if (it.id == scheduleId) it.copy(enabled = false, updatedAtMs = clock.epochMs) else it
+            }
+            val cleaned = cancelByDedupKey(
+                policy = policy.copy(schedules = updated),
+                dedupKey = "schedule:$scheduleId",
+                clock = clock
+            )
+            return MutationOutcome.AppliedImmediately(
+                policy = cleaned,
+                message = "Schedule '${target.name}' disabled."
             )
         }
 
         return queueChange(
             policy = policy,
             summary = "Disable schedule '${target.name}'",
-            action = PendingAction.DisableSchedule(scheduleId),
+            action = action,
             clock = clock,
-            scope = target.scope,
-            dedupKey = "disable_schedule:$scheduleId"
+            dedupKey = "schedule:$scheduleId"
         )
     }
 
@@ -221,38 +317,53 @@ object DelayClassifier {
         if (updated.daysOfWeek.isEmpty()) {
             return MutationOutcome.Rejected("Select at least one day of the week.")
         }
-        if (!updated.blockAllInternet && updated.blockedPackages.isEmpty()) {
-            return MutationOutcome.Rejected("Choose whole-internet blocking or at least one app.")
+        if (!updated.blockAllInternet && !updated.suspendNonEssential && updated.blockedPackages.isEmpty()) {
+            return MutationOutcome.Rejected("Choose whole-internet blocking, suspend others, or at least one app.")
         }
 
         val old = policy.schedules.find { it.id == updated.id }
             ?: return requestAddSchedule(policy, updated, clock)
 
-        val stamped = updated.copy(updatedAtMs = clock.epochMs)
+        val resolvedExpiry = when {
+            updated.expiresAtMs == 0L -> when {
+                old.expiresAtMs > clock.epochMs -> old.expiresAtMs
+                old.expiresAtMs == 0L -> 0L
+                else -> clock.epochMs + DEFAULT_SCHEDULE_EXPIRY_MS
+            }
 
-        if (isScheduleStrictSuperset(old, stamped) || policy.delayMinutes == 0) {
+            updated.expiresAtMs <= clock.epochMs || updated.expiresAtMs > clock.epochMs + MAX_SCHEDULE_EXPIRY_MS -> {
+                return MutationOutcome.Rejected("Schedule expiry must be between 1 and 90 days from now.")
+            }
+
+            else -> updated.expiresAtMs
+        }
+
+        val stamped = updated.copy(expiresAtMs = resolvedExpiry, updatedAtMs = clock.epochMs)
+        val action = PendingAction.LoosenSchedule(stamped)
+        val isSuperset = isScheduleStrictSuperset(old, stamped)
+        val lockedIn = PolicyEvaluator.hasActiveLockIn(policy, action, clock)
+
+        if (isSuperset || (policy.effectiveDelayMinutes() == 0 && !lockedIn)) {
             val newSchedules = policy.schedules.map {
                 if (it.id == stamped.id) stamped else it
             }
-            return MutationOutcome.AppliedImmediately(
+            val cleaned = cancelByDedupKey(
                 policy = policy.copy(schedules = newSchedules),
+                dedupKey = "schedule:${stamped.id}",
+                clock = clock
+            )
+            return MutationOutcome.AppliedImmediately(
+                policy = cleaned,
                 message = "Schedule '${stamped.name}' updated."
             )
-        }
-
-        val changeScope = if (old.scope == PolicyScope.ALL_DEVICES && stamped.scope == PolicyScope.ALL_DEVICES) {
-            PolicyScope.ALL_DEVICES
-        } else {
-            PolicyScope.LOCAL
         }
 
         return queueChange(
             policy = policy,
             summary = "Loosen schedule '${stamped.name}'",
-            action = PendingAction.LoosenSchedule(stamped),
+            action = action,
             clock = clock,
-            scope = changeScope,
-            dedupKey = "edit_schedule:${stamped.id}"
+            dedupKey = "schedule:${stamped.id}"
         )
     }
 
@@ -265,31 +376,41 @@ object DelayClassifier {
         if (old == updated) {
             return MutationOutcome.AppliedImmediately(policy, "Hardening settings unchanged.")
         }
-        val loosened = (old.lockVpn && !updated.lockVpn) ||
-            (old.lockPrivateDns && !updated.lockPrivateDns) ||
-            (old.lockDateTime && !updated.lockDateTime) ||
-            (old.blockSafeBoot && !updated.blockSafeBoot) ||
-            (old.blockAddUser && !updated.blockAddUser) ||
-            (old.blockDebugging && !updated.blockDebugging) ||
-            (old.blockFactoryReset && !updated.blockFactoryReset)
 
-        if (!loosened || policy.delayMinutes == 0) {
+        // Split mixed edits: apply any newly enabled flags immediately, queue only loosenings.
+        val tightenedNow = Hardening(
+            lockVpn = old.lockVpn || updated.lockVpn,
+            lockPrivateDns = old.lockPrivateDns || updated.lockPrivateDns,
+            lockDateTime = old.lockDateTime || updated.lockDateTime,
+            blockSafeBoot = old.blockSafeBoot || updated.blockSafeBoot,
+            blockAddUser = old.blockAddUser || updated.blockAddUser,
+            blockDebugging = old.blockDebugging || updated.blockDebugging,
+            blockFactoryReset = old.blockFactoryReset || updated.blockFactoryReset
+        )
+        val basePolicy = if (tightenedNow != old) {
+            policy.copy(hardening = tightenedNow)
+        } else {
+            policy
+        }
+
+        if (updated == tightenedNow || policy.effectiveDelayMinutes() == 0) {
+            val cleaned = cancelByDedupKey(
+                policy = basePolicy.copy(hardening = updated),
+                dedupKey = "hardening",
+                clock = clock
+            )
             return MutationOutcome.AppliedImmediately(
-                policy = policy.copy(
-                    hardening = updated,
-                    hardeningUpdatedAtEpochMs = clock.epochMs
-                ),
+                policy = cleaned,
                 message = "Device Owner hardening updated."
             )
         }
 
         return queueChange(
-            policy = policy,
+            policy = basePolicy,
             summary = "Loosen Device Owner hardening restrictions",
             action = PendingAction.LoosenHardening(updated),
             clock = clock,
-            scope = policy.hardeningScope,
-            dedupKey = "loosen_hardening"
+            dedupKey = "hardening"
         )
     }
 
@@ -313,18 +434,14 @@ object DelayClassifier {
             return MutationOutcome.AppliedImmediately(policy, "Private DNS policy unchanged.")
         }
 
-        val isTightening = when (old.mode) {
-            DnsMode.SYSTEM_DEFAULT -> true
-            DnsMode.OFF -> normalized.mode != DnsMode.SYSTEM_DEFAULT
-            DnsMode.LOCKED_HOST -> false
-        }
-
-        if (isTightening || policy.delayMinutes == 0) {
+        if (isDnsTighteningOrEqual(old, normalized) || policy.effectiveDelayMinutes() == 0) {
+            val cleaned = cancelByDedupKey(
+                policy = policy.copy(dns = normalized),
+                dedupKey = "dns",
+                clock = clock
+            )
             return MutationOutcome.AppliedImmediately(
-                policy = policy.copy(
-                    dns = normalized,
-                    privateDnsUpdatedAtEpochMs = clock.epochMs
-                ),
+                policy = cleaned,
                 message = "Private DNS policy updated."
             )
         }
@@ -334,8 +451,7 @@ object DelayClassifier {
             summary = "Change Private DNS from ${describeDns(old)} to ${describeDns(normalized)}",
             action = PendingAction.LoosenDns(normalized),
             clock = clock,
-            scope = policy.privateDnsScope,
-            dedupKey = "loosen_dns"
+            dedupKey = "dns"
         )
     }
 
@@ -350,12 +466,14 @@ object DelayClassifier {
         }
 
         val added = updatedPackages - current
-        if (added.isEmpty() || policy.delayMinutes == 0) {
+        if (added.isEmpty() || policy.effectiveDelayMinutes() == 0) {
+            val cleaned = cancelByDedupKey(
+                policy = policy.copy(allowedPackages = updatedPackages),
+                dedupKey = "allowed_apps",
+                clock = clock
+            )
             return MutationOutcome.AppliedImmediately(
-                policy = policy.copy(
-                    allowedPackages = updatedPackages,
-                    allowedInternetAppsUpdatedAtEpochMs = clock.epochMs
-                ),
+                policy = cleaned,
                 message = if (added.isEmpty()) {
                     "Removed ${current.size - updatedPackages.size} essential app(s)."
                 } else {
@@ -364,13 +482,10 @@ object DelayClassifier {
             )
         }
 
-        // Apply any removals immediately (tightening), queue additions behind delay (loosening)
+        // Apply removals immediately (tightening), queue additions behind delay (loosening).
         val tightenedNow = current.intersect(updatedPackages)
         val basePolicy = if (tightenedNow != current) {
-            policy.copy(
-                allowedPackages = tightenedNow,
-                allowedInternetAppsUpdatedAtEpochMs = clock.epochMs
-            )
+            policy.copy(allowedPackages = tightenedNow)
         } else {
             policy
         }
@@ -380,59 +495,46 @@ object DelayClassifier {
             summary = "Allow ${added.size} new essential internet app(s)",
             action = PendingAction.LoosenAllowedApps(updatedPackages),
             clock = clock,
-            scope = policy.allowedInternetAppsScope,
-            dedupKey = "loosen_allowed_apps"
+            dedupKey = "allowed_apps"
         )
     }
 
-    fun requestScopeChange(
+    fun requestAllowLanChange(
         policy: NetLockPolicy,
-        setting: ScopedSetting,
-        newScope: PolicyScope,
+        allowLan: Boolean,
         clock: ClockSnapshot
     ): MutationOutcome {
-        val currentScope = when (setting) {
-            ScopedSetting.DELAY -> policy.delayScope
-            ScopedSetting.HARDENING -> policy.hardeningScope
-            ScopedSetting.PRIVATE_DNS -> policy.privateDnsScope
-            ScopedSetting.ALLOWED_INTERNET_APPS -> policy.allowedInternetAppsScope
+        if (policy.allowLan == allowLan) {
+            return MutationOutcome.AppliedImmediately(policy, "Local network setting unchanged.")
         }
-        if (currentScope == newScope) {
-            return MutationOutcome.AppliedImmediately(policy, "Scope unchanged.")
-        }
-
-        if (newScope == PolicyScope.ALL_DEVICES || policy.delayMinutes == 0) {
-            val updatedPolicy = when (setting) {
-                ScopedSetting.DELAY -> policy.copy(
-                    delayScope = newScope,
-                    delayUpdatedAtEpochMs = clock.epochMs
-                )
-                ScopedSetting.HARDENING -> policy.copy(
-                    hardeningScope = newScope,
-                    hardeningUpdatedAtEpochMs = clock.epochMs
-                )
-                ScopedSetting.PRIVATE_DNS -> policy.copy(
-                    privateDnsScope = newScope,
-                    privateDnsUpdatedAtEpochMs = clock.epochMs
-                )
-                ScopedSetting.ALLOWED_INTERNET_APPS -> policy.copy(
-                    allowedInternetAppsScope = newScope,
-                    allowedInternetAppsUpdatedAtEpochMs = clock.epochMs
-                )
-            }
+        if (!allowLan) {
+            val cleaned = cancelByDedupKey(
+                policy = policy.copy(allowLan = false),
+                dedupKey = "lan",
+                clock = clock
+            )
             return MutationOutcome.AppliedImmediately(
-                policy = updatedPolicy,
-                message = "${describeSetting(setting)} set to ${describeScope(newScope)}."
+                policy = cleaned,
+                message = "Blocked local network (LAN) during internet locks."
             )
         }
-
+        if (policy.effectiveDelayMinutes() == 0) {
+            val cleaned = cancelByDedupKey(
+                policy = policy.copy(allowLan = true),
+                dedupKey = "lan",
+                clock = clock
+            )
+            return MutationOutcome.AppliedImmediately(
+                policy = cleaned,
+                message = "Allowed local network (LAN) during internet locks."
+            )
+        }
         return queueChange(
             policy = policy,
-            summary = "Switch ${describeSetting(setting)} to This Device only",
-            action = PendingAction.LoosenPolicyScope(setting, PolicyScope.LOCAL),
+            summary = "Allow local network (LAN) during locks",
+            action = PendingAction.LoosenLan(true),
             clock = clock,
-            scope = PolicyScope.LOCAL,
-            dedupKey = "loosen_scope:${setting.name}"
+            dedupKey = "lan"
         )
     }
 
@@ -446,34 +548,34 @@ object DelayClassifier {
                 "Cannot release Device Owner while the Kill Switch is active."
             )
         }
-        if (eval.activeScheduleIds.isNotEmpty()) {
+        if (eval.activeScheduleIds.isNotEmpty() || eval.activeGroupScheduleIds.isNotEmpty()) {
             return MutationOutcome.Rejected(
-                "Cannot release Device Owner while a Blackout Schedule is active."
+                "Cannot release Device Owner while a schedule is active."
             )
         }
-        if (policy.releaseDeviceOwnerMaturedAtEpochMs != null) {
+        val basePolicy = eval.updatedPolicy
+        if (basePolicy.releaseDeviceOwnerMaturedAtEpochMs != null) {
             return MutationOutcome.AppliedImmediately(
-                policy = policy,
+                policy = basePolicy,
                 message = "Device Owner release is already unlocked."
             )
         }
-        if (policy.pendingChanges.any { it.action is PendingAction.ReleaseDeviceOwner }) {
+        if (basePolicy.pendingChanges.any { it.action is PendingAction.ReleaseDeviceOwner }) {
             return MutationOutcome.Rejected("A Device Owner release request is already pending.")
         }
 
-        if (policy.delayMinutes == 0) {
+        if (basePolicy.effectiveDelayMinutes() == 0) {
             return MutationOutcome.AppliedImmediately(
-                policy = policy.copy(releaseDeviceOwnerMaturedAtEpochMs = clock.epochMs),
+                policy = basePolicy.copy(releaseDeviceOwnerMaturedAtEpochMs = clock.epochMs),
                 message = "Device Owner release unlocked. Tap Confirm Release to finish."
             )
         }
 
         return queueChange(
-            policy = policy,
+            policy = basePolicy,
             summary = "Unlock Device Owner release",
             action = PendingAction.ReleaseDeviceOwner,
             clock = clock,
-            scope = PolicyScope.LOCAL,
             dedupKey = "release_device_owner"
         )
     }
@@ -483,20 +585,19 @@ object DelayClassifier {
         changeId: String,
         clock: ClockSnapshot? = null
     ): MutationOutcome {
-        val target = policy.pendingChanges.find { it.id == changeId }
-            ?: return MutationOutcome.Rejected("Pending change not found.")
-        val remaining = policy.pendingChanges.filterNot { it.id == changeId }
-        val cancelledTombstones = if (target.scope == PolicyScope.ALL_DEVICES) {
-            val stamp = clock?.epochMs ?: System.currentTimeMillis()
-            policy.cancelledSyncedPendingIds + (target.id to stamp)
-        } else {
-            policy.cancelledSyncedPendingIds
+        if (policy.pendingChanges.none { it.id == changeId }) {
+            return MutationOutcome.Rejected("Pending change not found.")
         }
+        val remaining = policy.pendingChanges.filterNot { it.id == changeId }
+        val effectiveClock = clock ?: ClockSnapshot(
+            epochMs = System.currentTimeMillis(),
+            elapsedMs = 0L,
+            bootCount = 0,
+            zoneId = ZoneId.systemDefault()
+        )
+        val synced = PolicyEvaluator.syncQueueHead(remaining, policy, effectiveClock)
         return MutationOutcome.AppliedImmediately(
-            policy = policy.copy(
-                pendingChanges = remaining,
-                cancelledSyncedPendingIds = cancelledTombstones
-            ),
+            policy = policy.copy(pendingChanges = synced),
             message = "Pending change cancelled."
         )
     }
@@ -508,16 +609,30 @@ object DelayClassifier {
         )
     }
 
+    fun isDnsTighteningOrEqual(old: DnsConfig, updated: DnsConfig): Boolean {
+        if (old == updated) return true
+        return when (old.mode) {
+            DnsMode.OFF -> updated.mode == DnsMode.SYSTEM_DEFAULT || updated.mode == DnsMode.LOCKED_HOST
+            DnsMode.SYSTEM_DEFAULT -> updated.mode == DnsMode.LOCKED_HOST
+            DnsMode.LOCKED_HOST -> false
+        }
+    }
+
     /**
      * Returns true iff [updated] enforces at least every restriction that [old] enforces
-     * across every minute of the 7-day week and retains ALL_DEVICES sync scope if [old] had it.
+     * across every minute of the 7-day week (including essential-app, suspend-others, and expiry rules).
      */
     fun isScheduleStrictSuperset(old: Schedule, updated: Schedule): Boolean {
         if (!old.enabled) return true
         if (!updated.enabled) return false
-        if (old.scope == PolicyScope.ALL_DEVICES && updated.scope == PolicyScope.LOCAL) return false
         if (old.blockAllInternet && !updated.blockAllInternet) return false
+        if (old.blockAllInternet && !old.allowEssentialApps && updated.allowEssentialApps) return false
+        if (old.suspendNonEssential && !updated.suspendNonEssential) return false
         if (!updated.blockedPackages.containsAll(old.blockedPackages)) return false
+        if (old.expiresAtMs == 0L && updated.expiresAtMs > 0L) return false
+        if (old.expiresAtMs > 0L && updated.expiresAtMs > 0L && updated.expiresAtMs < old.expiresAtMs) {
+            return false
+        }
 
         for (weekMinute in 0 until MINUTES_PER_WEEK) {
             if (isActiveAtWeekMinute(old, weekMinute) && !isActiveAtWeekMinute(updated, weekMinute)) {
@@ -544,30 +659,73 @@ object DelayClassifier {
         }
     }
 
+    private fun cancelByDedupKey(
+        policy: NetLockPolicy,
+        dedupKey: String,
+        clock: ClockSnapshot
+    ): NetLockPolicy {
+        if (policy.pendingChanges.none { it.dedupKey == dedupKey }) return policy
+        val remaining = policy.pendingChanges.filterNot { it.dedupKey == dedupKey }
+        val synced = PolicyEvaluator.syncQueueHead(remaining, policy, clock)
+        return policy.copy(pendingChanges = synced)
+    }
+
     private fun queueChange(
         policy: NetLockPolicy,
         summary: String,
         action: PendingAction,
         clock: ClockSnapshot,
-        scope: PolicyScope,
         dedupKey: String? = null
     ): MutationOutcome {
-        val durationMs = policy.delayMinutes.toLong() * 60_000L
-        val change = PendingChange(
-            id = UUID.randomUUID().toString(),
-            summary = summary,
-            createdAtMs = clock.epochMs,
-            effectiveAtMs = clock.epochMs + durationMs,
-            durationMs = durationMs,
-            createdAtElapsedMs = clock.elapsedMs,
-            bootCount = clock.bootCount,
-            action = action,
-            scope = scope,
-            dedupKey = dedupKey
-        )
+        val list = policy.pendingChanges.toMutableList()
+        val existingIdx = if (dedupKey != null) {
+            list.indexOfFirst { it.dedupKey == dedupKey }
+        } else {
+            -1
+        }
+
+        val entry: PendingChange
+        if (existingIdx >= 0) {
+            val existing = list[existingIdx]
+            var updatedEff = existing.effectiveAtMs
+            var updatedDur = existing.durationMs
+            if (existing.status == PendingStatus.ACTIVE && updatedEff != null) {
+                val lockInEnd = PolicyEvaluator.activeLockInEndMs(policy, action, clock)
+                if (lockInEnd > updatedEff) {
+                    val extra = lockInEnd - updatedEff
+                    updatedEff = lockInEnd
+                    updatedDur = existing.durationMs + extra
+                }
+            }
+            entry = existing.copy(
+                summary = summary,
+                action = action,
+                effectiveAtMs = updatedEff,
+                durationMs = updatedDur
+            )
+            list[existingIdx] = entry
+        } else {
+            entry = PendingChange(
+                id = UUID.randomUUID().toString(),
+                summary = summary,
+                createdAtMs = clock.epochMs,
+                status = PendingStatus.QUEUED,
+                startedAtMs = null,
+                effectiveAtMs = null,
+                durationMs = 0L,
+                createdAtElapsedMs = 0L,
+                bootCount = clock.bootCount,
+                action = action,
+                dedupKey = dedupKey
+            )
+            list += entry
+        }
+
+        val synced = PolicyEvaluator.syncQueueHead(list, policy, clock)
+        val syncedEntry = synced.find { it.id == entry.id } ?: entry
         return MutationOutcome.QueuedWithDelay(
-            policy = policy.copy(pendingChanges = policy.pendingChanges + change),
-            change = change
+            policy = policy.copy(pendingChanges = synced),
+            change = syncedEntry
         )
     }
 
@@ -575,18 +733,6 @@ object DelayClassifier {
         DnsMode.SYSTEM_DEFAULT -> "System Default"
         DnsMode.OFF -> "Off"
         DnsMode.LOCKED_HOST -> config.hostname
-    }
-
-    private fun describeSetting(setting: ScopedSetting): String = when (setting) {
-        ScopedSetting.DELAY -> "Loosening delay"
-        ScopedSetting.HARDENING -> "Device Owner hardening"
-        ScopedSetting.PRIVATE_DNS -> "Private DNS policy"
-        ScopedSetting.ALLOWED_INTERNET_APPS -> "Essential internet apps"
-    }
-
-    private fun describeScope(scope: PolicyScope): String = when (scope) {
-        PolicyScope.LOCAL -> "This Device"
-        PolicyScope.ALL_DEVICES -> "All Devices"
     }
 
     fun formatMinutes(minutes: Int): String {

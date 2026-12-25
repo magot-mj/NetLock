@@ -44,12 +44,14 @@ NetLock uses Android **Device Owner** privileges so it can lock Always-On VPN, c
    - `dumpsys account` must show `Accounts: 0`.
 
 ### Step 2: Install and Provision Device Owner
-From the NetLock project folder (or wherever `app-debug.apk` is saved):
+From the NetLock project folder (or wherever the signed `app-release.apk` is saved):
 ```powershell
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb install -r app/build/outputs/apk/release/app-release.apk
 adb shell dpm set-device-owner com.netlock.app/.dpc.NetLockDeviceAdminReceiver
 ```
 Expected output: `Success: Device owner set to package ComponentInfo{com.netlock.app/com.netlock.app.dpc.NetLockDeviceAdminReceiver}`.
+
+> **Always use `app-release.apk` on real phones.** Debug builds (`app-debug.apk`) set `android:testOnly="true"` (which allows instant bypass via `adb shell dpm remove-active-admin`), shorten debug defaults, and use a different keystore that cannot upgrade cleanly over a release build.
 
 *(To install on a second phone such as a Galaxy S23, repeat Steps 1–2 on that phone.)*
 
@@ -62,9 +64,9 @@ Expected output: `Success: Device owner set to package ComponentInfo{com.netlock
 3. Open **Samsung Settings → Device care → Battery → Background usage limits → Never auto sleeping apps** and add **NetLock** so One UI never delays scheduled transitions.
 
 ### Upgrading NetLock Later
-When updating to a newer APK built with the same signing keystore:
+When updating to a newer APK built with the same release signing keystore:
 ```powershell
-adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb install -r app/build/outputs/apk/release/app-release.apk
 ```
 Upgrades preserve your Device Owner status, local schedules, active timers, and sync config without needing to re-provision.
 

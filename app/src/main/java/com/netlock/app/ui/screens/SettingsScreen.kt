@@ -58,8 +58,6 @@ import com.netlock.app.domain.DelayClassifier
 import com.netlock.app.model.DnsConfig
 import com.netlock.app.model.DnsMode
 import com.netlock.app.model.Hardening
-import com.netlock.app.model.PolicyScope
-import com.netlock.app.model.ScopedSetting
 import com.netlock.app.ui.NetLockUiState
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -67,11 +65,11 @@ import com.netlock.app.ui.NetLockUiState
 fun SettingsScreen(
     uiState: NetLockUiState,
     onUpdateHardening: (Hardening) -> Unit,
+    onUpdateAllowLan: (Boolean) -> Unit,
     onUpdatePrivateDns: (DnsConfig) -> Unit,
     onUpdateAllowedInternetApps: (Set<String>) -> Unit,
-    onChangeSettingScope: (ScopedSetting, PolicyScope) -> Unit,
-    onUpdateSyncConfig: (Boolean, String, String, String) -> Unit,
-    onTestSyncConnection: (String, String) -> Unit,
+    onUpdateSyncConfig: (Boolean, String, String) -> Unit,
+    onTestSyncConnection: (String) -> Unit,
     onSyncNow: () -> Unit,
     onRequestReleaseDeviceOwner: () -> Unit,
     onRefreshStatus: () -> Unit,
@@ -79,8 +77,15 @@ fun SettingsScreen(
 ) {
     val context = LocalContext.current
     val hardening = uiState.policy.hardening
+    val groupSnapshot = uiState.policy.groupSnapshot
+    val groupHardening = groupSnapshot?.policy?.hardening
+    val groupAppsCount = groupSnapshot?.policy?.allowedPackages?.size ?: 0
+    val combinedAppsCount = (uiState.policy.allowedPackages +
+        (groupSnapshot?.policy?.allowedPackages ?: emptySet())).size
     val savedDns = uiState.policy.dns
+    val effectiveDns = uiState.evaluation?.effectiveDns ?: savedDns
     val savedSync = uiState.policy.syncConfig
+    val effectiveDelay = uiState.evaluation?.effectiveDelayMinutes ?: uiState.policy.effectiveDelayMinutes()
 
     var dnsMode by remember(savedDns) { mutableStateOf(savedDns.mode) }
     var dnsHost by remember(savedDns) { mutableStateOf(savedDns.hostname) }
@@ -108,7 +113,7 @@ fun SettingsScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Tailscale Sync Card
+        // Tailscale Sync Card (pull-only v2 groups)
         ElevatedCard(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier.padding(16.dp),
@@ -135,7 +140,7 @@ fun SettingsScreen(
                         onCheckedChange = {
                             syncEnabled = it
                             if (!it && savedSync.enabled) {
-                                onUpdateSyncConfig(false, syncUrl, "", syncDeviceName)
+                                onUpdateSyncConfig(false, syncUrl, syncDeviceName)
                             }
                         }
                     )
@@ -146,6 +151,14 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.primary
                 )
+
+                if (groupSnapshot != null) {
+                    Text(
+                        text = "Group: ${groupSnapshot.groupName} • rev ${groupSnapshot.groupRevision}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
 
                 if (!editingSync && savedSync.enabled && savedSync.serverUrl.isNotBlank()) {
                     Row(
@@ -190,7 +203,7 @@ fun SettingsScreen(
                     ) {
                         Button(
                             onClick = {
-                                onUpdateSyncConfig(syncEnabled, syncUrl, "", syncDeviceName)
+                                onUpdateSyncConfig(syncEnabled, syncUrl, syncDeviceName)
                                 if (syncEnabled && syncUrl.isNotBlank()) editingSync = false
                             },
                             modifier = Modifier.weight(1f)
@@ -198,7 +211,7 @@ fun SettingsScreen(
                             Text("Save")
                         }
                         OutlinedButton(
-                            onClick = { onTestSyncConnection(syncUrl, "") },
+                            onClick = { onTestSyncConnection(syncUrl) },
                             enabled = syncUrl.isNotBlank(),
                             modifier = Modifier.weight(1f)
                         ) {
@@ -234,20 +247,23 @@ fun SettingsScreen(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "${uiState.policy.allowedPackages.size} allowed",
+                        text = "$combinedAppsCount allowed",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                ScopeSelectorRow(
-                    currentScope = uiState.policy.allowedInternetAppsScope,
-                    onSelectScope = { onChangeSettingScope(ScopedSetting.ALLOWED_INTERNET_APPS, it) }
-                )
+                if (groupSnapshot != null && groupAppsCount > 0) {
+                    Text(
+                        text = "[Group: ${groupSnapshot.groupName}] includes $groupAppsCount app(s)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
                 OutlinedButton(
                     onClick = { showEssentialAppsPicker = true },
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("Choose Apps")
+                    Text("Choose Local Apps (${uiState.policy.allowedPackages.size})")
                 }
             }
         }
@@ -270,34 +286,46 @@ fun SettingsScreen(
                     )
                 }
 
-                ScopeSelectorRow(
-                    currentScope = uiState.policy.hardeningScope,
-                    onSelectScope = { onChangeSettingScope(ScopedSetting.HARDENING, it) }
+                HardeningToggle(
+                    title = "Allow LAN during lock",
+                    subtitle = if (groupSnapshot?.policy?.allowLan == true) {
+                        "Allowed by group"
+                    } else {
+                        "Keep RFC 1918 & local mDNS"
+                    },
+                    checked = uiState.policy.allowLan,
+                    onCheckedChange = onUpdateAllowLan
                 )
+
+                HorizontalDivider()
 
                 HardeningToggle(
                     title = "Lock VPN settings",
-                    subtitle = "Keep off for Tailscale",
+                    subtitle = if (groupHardening?.lockVpn == true) "Enforced by group" else "Keep off for Tailscale",
                     checked = hardening.lockVpn,
                     onCheckedChange = { onUpdateHardening(hardening.copy(lockVpn = it)) }
                 )
                 HardeningToggle(
                     title = "Lock Private DNS",
+                    subtitle = if (groupHardening?.lockPrivateDns == true) "Enforced by group" else null,
                     checked = hardening.lockPrivateDns,
                     onCheckedChange = { onUpdateHardening(hardening.copy(lockPrivateDns = it)) }
                 )
                 HardeningToggle(
                     title = "Lock Date & Time",
+                    subtitle = if (groupHardening?.lockDateTime == true) "Enforced by group" else null,
                     checked = hardening.lockDateTime,
                     onCheckedChange = { onUpdateHardening(hardening.copy(lockDateTime = it)) }
                 )
                 HardeningToggle(
                     title = "Block Safe Mode",
+                    subtitle = if (groupHardening?.blockSafeBoot == true) "Enforced by group" else null,
                     checked = hardening.blockSafeBoot,
                     onCheckedChange = { onUpdateHardening(hardening.copy(blockSafeBoot = it)) }
                 )
                 HardeningToggle(
                     title = "Block New Users",
+                    subtitle = if (groupHardening?.blockAddUser == true) "Enforced by group" else null,
                     checked = hardening.blockAddUser,
                     onCheckedChange = { onUpdateHardening(hardening.copy(blockAddUser = it)) }
                 )
@@ -306,11 +334,13 @@ fun SettingsScreen(
 
                 HardeningToggle(
                     title = "Block USB Debugging",
+                    subtitle = if (groupHardening?.blockDebugging == true) "Enforced by group" else null,
                     checked = hardening.blockDebugging,
                     onCheckedChange = { onUpdateHardening(hardening.copy(blockDebugging = it)) }
                 )
                 HardeningToggle(
                     title = "Block Factory Reset",
+                    subtitle = if (groupHardening?.blockFactoryReset == true) "Enforced by group" else null,
                     checked = hardening.blockFactoryReset,
                     onCheckedChange = { onUpdateHardening(hardening.copy(blockFactoryReset = it)) }
                 )
@@ -335,10 +365,13 @@ fun SettingsScreen(
                     )
                 }
 
-                ScopeSelectorRow(
-                    currentScope = uiState.policy.privateDnsScope,
-                    onSelectScope = { onChangeSettingScope(ScopedSetting.PRIVATE_DNS, it) }
-                )
+                if (effectiveDns != savedDns) {
+                    Text(
+                        text = "Effective: ${describeDnsLabel(effectiveDns)} (Group)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
 
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -496,8 +529,8 @@ fun SettingsScreen(
             title = { Text("Release Device Owner?") },
             text = {
                 Text(
-                    if (uiState.policy.delayMinutes > 0) {
-                        "Queues release (${DelayClassifier.formatMinutes(uiState.policy.delayMinutes)})."
+                    if (effectiveDelay > 0) {
+                        "Queues release (${DelayClassifier.formatMinutes(effectiveDelay)})."
                     } else {
                         "Unlocks release immediately."
                     }
@@ -521,6 +554,12 @@ fun SettingsScreen(
             }
         )
     }
+}
+
+private fun describeDnsLabel(config: DnsConfig): String = when (config.mode) {
+    DnsMode.SYSTEM_DEFAULT -> "Default"
+    DnsMode.OFF -> "Off"
+    DnsMode.LOCKED_HOST -> config.hostname
 }
 
 @Composable
@@ -583,28 +622,5 @@ private fun DiagnosticActionRow(
                 Text(buttonLabel)
             }
         }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun ScopeSelectorRow(
-    currentScope: PolicyScope,
-    onSelectScope: (PolicyScope) -> Unit
-) {
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        FilterChip(
-            selected = currentScope == PolicyScope.LOCAL,
-            onClick = { onSelectScope(PolicyScope.LOCAL) },
-            label = { Text("This Device") }
-        )
-        FilterChip(
-            selected = currentScope == PolicyScope.ALL_DEVICES,
-            onClick = { onSelectScope(PolicyScope.ALL_DEVICES) },
-            label = { Text("All Devices") }
-        )
     }
 }
