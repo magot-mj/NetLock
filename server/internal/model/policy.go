@@ -1,7 +1,7 @@
 package model
 
 const (
-	DefaultDelayMinutes = 60
+	DefaultDelayMinutes = 15
 	MinDelayMinutes     = 0
 )
 

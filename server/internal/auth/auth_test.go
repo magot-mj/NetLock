@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestIPClassification(t *testing.T) {
@@ -265,4 +266,210 @@ func TestSingleWhoisLookupPerAdminRequest(t *testing.T) {
 			t.Fatalf("whois called %d times, want 1", calls)
 		}
 	})
+}
+
+func TestPasswordHashAndVerify(t *testing.T) {
+	if _, err := HashPassword(""); err == nil {
+		t.Fatalf("expected error for empty password")
+	}
+	if _, err := HashPassword("short"); err == nil {
+		t.Fatalf("expected error for < 8 char password")
+	}
+
+	h1, err := HashPassword("correct-horse")
+	if err != nil {
+		t.Fatalf("HashPassword #1: %v", err)
+	}
+	h2, err := HashPassword("correct-horse")
+	if err != nil {
+		t.Fatalf("HashPassword #2: %v", err)
+	}
+	if h1 == h2 {
+		t.Fatalf("expected unique random salts per hash")
+	}
+	if !VerifyPassword("correct-horse", h1) {
+		t.Fatalf("expected VerifyPassword to succeed")
+	}
+	if VerifyPassword("wrong-password", h1) {
+		t.Fatalf("expected VerifyPassword to reject wrong password")
+	}
+	if VerifyPassword("correct-horse", "") || VerifyPassword("correct-horse", "not-a-hash") {
+		t.Fatalf("expected VerifyPassword to fail closed on empty/malformed hash")
+	}
+}
+
+func TestSessionLoginRateLimitAndExpiry(t *testing.T) {
+	resolver := func(remoteAddr string) string {
+		switch remoteAddr {
+		case "100.106.217.50:50000":
+			return "idea-s3"
+		case "100.106.217.60:50000":
+			return "mgt-s23"
+		default:
+			return ""
+		}
+	}
+
+	now := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+	guard := NewGuard("bearer-secret", []string{"idea-s3"}, resolver)
+	guard.SetClock(func() time.Time { return now })
+
+	phoneReq := func(method, path string) *http.Request {
+		r := httptest.NewRequest(method, path, nil)
+		r.RemoteAddr = "100.106.217.60:50000"
+		return r
+	}
+
+	// Unconfigured password -> 503.
+	if _, status, err := guard.LoginWithPassword(phoneReq(http.MethodPost, "/v2/admin/login"), "anything123"); status != http.StatusServiceUnavailable || err == nil {
+		t.Fatalf("unconfigured login: status=%d err=%v, want 503", status, err)
+	}
+
+	hash, err := HashPassword("strong-pass-1")
+	if err != nil {
+		t.Fatalf("HashPassword: %v", err)
+	}
+	guard.SetPasswordHash(hash)
+
+	// LAN/public rejected -> 403.
+	lanReq := httptest.NewRequest(http.MethodPost, "/v2/admin/login", nil)
+	lanReq.RemoteAddr = "192.168.1.10:50000"
+	if _, status, _ := guard.LoginWithPassword(lanReq, "strong-pass-1"); status != http.StatusForbidden {
+		t.Fatalf("LAN login status=%d, want 403", status)
+	}
+
+	// Bearer token submitted as password must fail -> 401.
+	if _, status, _ := guard.LoginWithPassword(phoneReq(http.MethodPost, "/v2/admin/login"), "bearer-secret"); status != http.StatusUnauthorized {
+		t.Fatalf("bearer-as-password status=%d, want 401", status)
+	}
+
+	// 4 more wrong attempts -> total 5 failures -> next attempt gets 429.
+	for i := 0; i < 4; i++ {
+		if _, status, _ := guard.LoginWithPassword(phoneReq(http.MethodPost, "/v2/admin/login"), "wrong-pass"); status != http.StatusUnauthorized {
+			t.Fatalf("wrong attempt %d status=%d, want 401", i+2, status)
+		}
+	}
+	if _, status, _ := guard.LoginWithPassword(phoneReq(http.MethodPost, "/v2/admin/login"), "strong-pass-1"); status != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 during lockout, got %d", status)
+	}
+
+	// Advance clock past 60s lockout window -> valid login succeeds.
+	now = now.Add(LoginLockoutWindow + time.Second)
+	token, status, err := guard.LoginWithPassword(phoneReq(http.MethodPost, "/v2/admin/login"), "strong-pass-1")
+	if status != 0 || err != nil || len(token) < 32 {
+		t.Fatalf("login after lockout failed: status=%d err=%v tokenLen=%d", status, err, len(token))
+	}
+
+	// SessionInfo tiers.
+	loopReq := httptest.NewRequest(http.MethodGet, "/v2/admin/session", nil)
+	loopReq.RemoteAddr = "127.0.0.1:50000"
+	if ok, tier := guard.SessionInfo(loopReq); !ok || tier != "loopback" {
+		t.Fatalf("loopback SessionInfo = (%v, %q)", ok, tier)
+	}
+
+	trustedReq := httptest.NewRequest(http.MethodGet, "/v2/admin/session", nil)
+	trustedReq.RemoteAddr = "100.106.217.50:50000"
+	if ok, tier := guard.SessionInfo(trustedReq); !ok || tier != "trusted" {
+		t.Fatalf("trusted SessionInfo = (%v, %q)", ok, tier)
+	}
+
+	if ok, tier := guard.SessionInfo(phoneReq(http.MethodGet, "/v2/admin/session")); ok || tier != "none" {
+		t.Fatalf("unauth phone SessionInfo = (%v, %q)", ok, tier)
+	}
+
+	bearerReq := phoneReq(http.MethodGet, "/v2/admin/session")
+	bearerReq.Header.Set("Authorization", "Bearer bearer-secret")
+	if ok, tier := guard.SessionInfo(bearerReq); !ok || tier != "bearer" {
+		t.Fatalf("bearer SessionInfo = (%v, %q)", ok, tier)
+	}
+
+	sessReq := phoneReq(http.MethodGet, "/v2/admin/status")
+	sessReq.AddCookie(&http.Cookie{Name: SessionCookieName, Value: token})
+	if ok, tier := guard.SessionInfo(sessReq); !ok || tier != "session" {
+		t.Fatalf("session SessionInfo = (%v, %q)", ok, tier)
+	}
+	if st, err := guard.CheckAdmin(sessReq); st != 0 || err != nil {
+		t.Fatalf("CheckAdmin with valid session failed: status=%d err=%v", st, err)
+	}
+
+	// Logout invalidates session immediately.
+	guard.Logout(sessReq)
+	if st, _ := guard.CheckAdmin(sessReq); st != http.StatusUnauthorized {
+		t.Fatalf("expected 401 after logout, got %d", st)
+	}
+
+	// Re-login and verify 24h expiry.
+	token2, status, err := guard.LoginWithPassword(phoneReq(http.MethodPost, "/v2/admin/login"), "strong-pass-1")
+	if status != 0 || err != nil {
+		t.Fatalf("re-login failed: status=%d err=%v", status, err)
+	}
+	now = now.Add(SessionTTL + time.Second)
+	expReq := phoneReq(http.MethodGet, "/v2/admin/status")
+	expReq.AddCookie(&http.Cookie{Name: SessionCookieName, Value: token2})
+	if st, _ := guard.CheckAdmin(expReq); st != http.StatusUnauthorized {
+		t.Fatalf("expected 401 after session expiry, got %d", st)
+	}
+}
+
+func TestCheckSameOriginAndCSRF(t *testing.T) {
+	guard := NewGuard("bearer-secret", nil, nil)
+	hash, _ := HashPassword("strong-pass-1")
+	guard.SetPasswordHash(hash)
+
+	loginReq := httptest.NewRequest(http.MethodPost, "/v2/admin/login", nil)
+	loginReq.RemoteAddr = "100.106.217.60:50000"
+	token, _, err := guard.LoginWithPassword(loginReq, "strong-pass-1")
+	if err != nil {
+		t.Fatalf("login: %v", err)
+	}
+
+	// Cross-origin Origin rejected on mutation.
+	rOrigin := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8765/v2/admin/groups", nil)
+	rOrigin.RemoteAddr = "127.0.0.1:50000"
+	rOrigin.Header.Set("Origin", "https://evil.example")
+	if st, _ := guard.CheckSameOrigin(rOrigin); st != http.StatusForbidden {
+		t.Fatalf("cross-origin Origin status=%d, want 403", st)
+	}
+
+	// Sec-Fetch-Site: cross-site rejected on mutation.
+	rSFS := httptest.NewRequest(http.MethodDelete, "http://127.0.0.1:8765/v2/admin/groups/x", nil)
+	rSFS.RemoteAddr = "127.0.0.1:50000"
+	rSFS.Header.Set("Sec-Fetch-Site", "cross-site")
+	if st, _ := guard.CheckSameOrigin(rSFS); st != http.StatusForbidden {
+		t.Fatalf("cross-site Sec-Fetch-Site status=%d, want 403", st)
+	}
+
+	// Cookie mutation without X-NetLock-UI: 1 rejected.
+	rNoUI := httptest.NewRequest(http.MethodPut, "http://opti-7040f:8765/v2/admin/groups/default/delay", nil)
+	rNoUI.RemoteAddr = "100.106.217.60:50000"
+	rNoUI.AddCookie(&http.Cookie{Name: SessionCookieName, Value: token})
+	if st, _ := guard.CheckSameOrigin(rNoUI); st != http.StatusForbidden {
+		t.Fatalf("cookie mutation missing UI header status=%d, want 403", st)
+	}
+
+	// Cookie mutation with matching Origin + X-NetLock-UI: 1 allowed.
+	rWithUI := httptest.NewRequest(http.MethodPut, "http://opti-7040f:8765/v2/admin/groups/default/delay", nil)
+	rWithUI.RemoteAddr = "100.106.217.60:50000"
+	rWithUI.Header.Set("Origin", "http://opti-7040f:8765")
+	rWithUI.Header.Set("Sec-Fetch-Site", "same-origin")
+	rWithUI.Header.Set(UIHeader, "1")
+	rWithUI.AddCookie(&http.Cookie{Name: SessionCookieName, Value: token})
+	if st, err := guard.CheckSameOrigin(rWithUI); st != 0 || err != nil {
+		t.Fatalf("valid same-origin UI mutation failed: status=%d err=%v", st, err)
+	}
+
+	// Cookie GET without X-NetLock-UI allowed.
+	rGet := httptest.NewRequest(http.MethodGet, "http://opti-7040f:8765/v2/admin/status", nil)
+	rGet.RemoteAddr = "100.106.217.60:50000"
+	rGet.AddCookie(&http.Cookie{Name: SessionCookieName, Value: token})
+	if st, err := guard.CheckSameOrigin(rGet); st != 0 || err != nil {
+		t.Fatalf("cookie GET should be allowed: status=%d err=%v", st, err)
+	}
+
+	// CLI/curl loopback mutation with no browser headers/cookie allowed.
+	rCLI := httptest.NewRequest(http.MethodPut, "http://127.0.0.1:8765/v2/admin/groups/default/delay", nil)
+	rCLI.RemoteAddr = "127.0.0.1:50000"
+	if st, err := guard.CheckSameOrigin(rCLI); st != 0 || err != nil {
+		t.Fatalf("CLI loopback mutation should be allowed: status=%d err=%v", st, err)
+	}
 }

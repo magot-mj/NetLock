@@ -97,7 +97,7 @@
     {
       "name": "GroupPolicy",
       "fields": [
-        { "name": "delayMinutes", "type": "int", "ktDefault": "60" },
+        { "name": "delayMinutes", "type": "int", "ktDefault": "15" },
         { "name": "schedules", "type": "map<string,Schedule>", "ktDefault": "emptyMap()" },
         { "name": "hardening", "type": "Hardening", "ktDefault": "Hardening()" },
         { "name": "dns", "type": "DnsConfig", "ktDefault": "DnsConfig()" },

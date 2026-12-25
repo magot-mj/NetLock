@@ -32,6 +32,7 @@ type ServerState struct {
 
 type ServerConfig struct {
 	AdminToken        string   `json:"adminToken"`
+	AdminPasswordHash string   `json:"adminPasswordHash,omitempty"`
 	DefaultGroup      string   `json:"defaultGroup"`
 	DefaultTimezone   string   `json:"defaultTimezone"`
 	TrustedAdminNodes []string `json:"trustedAdminNodes"`

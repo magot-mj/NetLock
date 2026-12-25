@@ -12,6 +12,7 @@ import (
 	"netlock/server/internal/model"
 	"netlock/server/internal/policy"
 	"netlock/server/internal/store"
+	"netlock/server/internal/web"
 	"os"
 	"strings"
 	"sync"
@@ -78,6 +79,14 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) registerRoutes() {
+	/* web dashboard assets and session endpoints */
+	webHandler := web.Handler()
+	s.mux.HandleFunc("GET /{$}", s.requireDevice(webHandler.ServeHTTP))
+	s.mux.HandleFunc("GET /assets/{path...}", s.requireDevice(webHandler.ServeHTTP))
+	s.mux.HandleFunc("GET /v2/admin/session", s.requireDevice(s.handleAdminSession))
+	s.mux.HandleFunc("POST /v2/admin/login", s.requireDevice(s.handleAdminLogin))
+	s.mux.HandleFunc("POST /v2/admin/logout", s.requireDevice(s.handleAdminLogout))
+
 	/* health and device routes */
 	s.mux.HandleFunc("GET /health", s.requireDevice(s.handleHealth))
 	s.mux.HandleFunc("GET /v2/device/policy", s.requireDevice(s.handleDevicePolicy))
@@ -129,6 +138,10 @@ func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		r = s.guard.WithResolvedPeer(r)
 		if status, err := s.guard.CheckAdmin(r); status != 0 {
+			writeError(w, status, err.Error())
+			return
+		}
+		if status, err := s.guard.CheckSameOrigin(r); status != 0 {
 			writeError(w, status, err.Error())
 			return
 		}

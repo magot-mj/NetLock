@@ -61,6 +61,46 @@ func TestConfigCreateAndReuse(t *testing.T) {
 	}
 }
 
+func TestSaveConfigPersistsPasswordHash(t *testing.T) {
+	dir := t.TempDir()
+	s, err := NewJSONStore(dir)
+	if err != nil {
+		t.Fatalf("NewJSONStore: %v", err)
+	}
+
+	cfg, err := s.LoadConfig("America/Vancouver")
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	origToken := cfg.AdminToken
+	cfg.TrustedAdminNodes = []string{"idea-s3"}
+	cfg.AdminPasswordHash = "pbkdf2-sha256$600000$00112233445566778899aabbccddeeff$abcdef"
+
+	if err := s.SaveConfig(cfg); err != nil {
+		t.Fatalf("SaveConfig: %v", err)
+	}
+
+	cfgPath := filepath.Join(dir, "config.json")
+	info, err := os.Stat(cfgPath)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("config.json perm bad: info=%v err=%v", info, err)
+	}
+
+	reloaded, err := s.LoadConfig("UTC")
+	if err != nil {
+		t.Fatalf("LoadConfig reload: %v", err)
+	}
+	if reloaded.AdminToken != origToken {
+		t.Fatalf("AdminToken changed: got %q, want %q", reloaded.AdminToken, origToken)
+	}
+	if len(reloaded.TrustedAdminNodes) != 1 || reloaded.TrustedAdminNodes[0] != "idea-s3" {
+		t.Fatalf("TrustedAdminNodes lost: %+v", reloaded.TrustedAdminNodes)
+	}
+	if reloaded.AdminPasswordHash != cfg.AdminPasswordHash {
+		t.Fatalf("AdminPasswordHash mismatch: got %q, want %q", reloaded.AdminPasswordHash, cfg.AdminPasswordHash)
+	}
+}
+
 func TestFreshStateAndRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	s, err := NewJSONStore(dir)
@@ -80,7 +120,7 @@ func TestFreshStateAndRoundTrip(t *testing.T) {
 	if st.SchemaVersion != model.CurrentSchemaVersion || def == nil {
 		t.Fatalf("bad fresh state: %+v", st)
 	}
-	if def.Policy.DelayMinutes != 60 || def.Policy.Hardening.LockVpn {
+	if def.Policy.DelayMinutes != 15 || def.Policy.Hardening.LockVpn {
 		t.Fatalf("bad default policy: %+v", def.Policy)
 	}
 

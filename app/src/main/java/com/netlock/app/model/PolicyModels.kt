@@ -5,7 +5,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.time.ZoneId
 
-val DEFAULT_DELAY_MINUTES:          Int  = if (BuildConfig.DEBUG) 1 else 60
+val DEFAULT_DELAY_MINUTES:          Int  = if (BuildConfig.DEBUG) 1 else 15
 val MIN_SELECTABLE_DELAY_MINUTES:   Int  = if (BuildConfig.DEBUG) 1 else 15
 const val MAX_KILL_SWITCH_MINUTES:  Int  = 30 * 24 * 60
 const val MAX_KILL_SWITCH_MS:       Long = MAX_KILL_SWITCH_MINUTES.toLong() * 60_000L

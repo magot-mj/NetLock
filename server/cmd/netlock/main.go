@@ -23,6 +23,10 @@ func main() {
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
+	return runWithInput(args, os.Stdin, stdout, stderr)
+}
+
+func runWithInput(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		printRootUsage(stderr)
 		return 2
@@ -37,6 +41,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	case "ctl":
 		return cli.Run(args[1:], stdout, stderr)
+	case "password":
+		if err := runPassword(args[1:], stdin, stdout, stderr); err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
+		return 0
 	case "version", "--version", "-v":
 		fmt.Fprintf(stdout, "netlock v%s\n", version)
 		return 0
@@ -75,6 +85,7 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 
 	resolver := auth.NewTailscaleWhoisResolver(*tsSock)
 	guard := auth.NewGuard(cfg.AdminToken, cfg.TrustedAdminNodes, resolver)
+	guard.SetPasswordHash(cfg.AdminPasswordHash)
 
 	srv, err := api.NewServer(st, guard, cfg.DefaultTimezone, nil)
 	if err != nil {
@@ -118,5 +129,5 @@ func detectSystemTimezone() string {
 }
 
 func printRootUsage(w io.Writer) {
-	fmt.Fprintln(w, "Usage: netlock <serve|ctl|version> [options]")
+	fmt.Fprintln(w, "Usage: netlock <serve|ctl|password|version> [options]")
 }

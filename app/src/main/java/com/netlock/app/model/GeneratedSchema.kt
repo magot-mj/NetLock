@@ -60,7 +60,7 @@ data class Schedule(
 
 @Serializable
 data class GroupPolicy(
-    val delayMinutes: Int = 60,
+    val delayMinutes: Int = 15,
     val schedules: Map<String, Schedule> = emptyMap(),
     val hardening: Hardening = Hardening(),
     val dns: DnsConfig = DnsConfig(),

@@ -171,7 +171,7 @@ func TestDeviceAutoRegistrationAndHeartbeat(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("device policy = %d, want 200", code)
 	}
-	if polResp.GroupId != model.DefaultGroupId || polResp.Policy.DelayMinutes != 60 || polResp.Policy.Hardening.LockVpn {
+	if polResp.GroupId != model.DefaultGroupId || polResp.Policy.DelayMinutes != 15 || polResp.Policy.Hardening.LockVpn {
 		t.Fatalf("unexpected initial policy: %+v", polResp)
 	}
 
@@ -253,6 +253,9 @@ func TestGroupCreateCloneAndDeleteGuards(t *testing.T) {
 func TestAdminTightenLoosenFIFOAndMaturationOverHTTP(t *testing.T) {
 	srv, clk := newTestServer(t, vancouverDate(t, 2026, 12, 14, 10, 0))
 	h := srv.Handler()
+
+	// Tighten default delay to 60m first (default is 15m), then queue 60m -> 15m.
+	doJSON(t, h, http.MethodPut, "/v2/admin/groups/default/delay", loopbackPeer, "", "", model.SetDelayRequest{DelayMinutes: 60}, nil)
 
 	var res1 model.MutationResult
 	code := doJSON(t, h, http.MethodPut, "/v2/admin/groups/default/delay", loopbackPeer, "", "", model.SetDelayRequest{DelayMinutes: 15}, &res1)
@@ -355,8 +358,8 @@ func TestDeviceAssignByNameAndAntiBypass(t *testing.T) {
 	doJSON(t, h, http.MethodPut, "/v2/admin/groups/strict/delay", loopbackPeer, "", "", model.SetDelayRequest{DelayMinutes: 120}, nil)
 
 	doJSON(t, h, http.MethodPost, "/v2/admin/groups", loopbackPeer, "", "", model.CreateGroupRequest{Id: "loose", Name: "Loose"}, nil)
-	doJSON(t, h, http.MethodPut, "/v2/admin/groups/loose/delay", loopbackPeer, "", "", model.SetDelayRequest{DelayMinutes: 15}, nil)
-	clk.Advance(60 * time.Minute) // let loose's 60m -> 15m delay reduction mature
+	doJSON(t, h, http.MethodPut, "/v2/admin/groups/loose/delay", loopbackPeer, "", "", model.SetDelayRequest{DelayMinutes: 5}, nil)
+	clk.Advance(15 * time.Minute) // let loose's 15m -> 5m delay reduction mature
 
 	// Move by friendly name "s23" to stricter group -> immediate!
 	var upRes model.MutationResult
@@ -489,8 +492,8 @@ func TestSaveStateFailureRollsBackMemory(t *testing.T) {
 	if code := doJSON(t, h, http.MethodGet, "/v2/admin/status", loopbackPeer, "", "", nil, &status); code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", code)
 	}
-	if got := status.Groups[model.DefaultGroupId].Policy.DelayMinutes; got != 60 {
-		t.Fatalf("in-memory delay after failed save = %d, want 60", got)
+	if got := status.Groups[model.DefaultGroupId].Policy.DelayMinutes; got != 15 {
+		t.Fatalf("in-memory delay after failed save = %d, want 15", got)
 	}
 }
 
@@ -530,5 +533,155 @@ func TestEnableExpiredScheduleRefreshes30DayExpiry(t *testing.T) {
 	got := grp.Policy.Schedules["study"]
 	if !got.Enabled || got.ExpiresAtMs != nowAtEnable+model.DefaultScheduleExpiryMs {
 		t.Fatalf("reactivated schedule = %+v, want Enabled=true ExpiresAtMs=%d", got, nowAtEnable+model.DefaultScheduleExpiryMs)
+	}
+}
+
+func TestWebDashboardAuthAndCSRFCycle(t *testing.T) {
+	srv, _ := newTestServer(t, vancouverDate(t, 2026, 12, 14, 10, 0))
+	hash, err := auth.HashPassword("dashboard-pass")
+	if err != nil {
+		t.Fatalf("HashPassword: %v", err)
+	}
+	srv.guard.SetPasswordHash(hash)
+	h := srv.Handler()
+
+	// Static UI served on loopback & tailnet with security headers, blocked on LAN.
+	for _, tc := range []struct {
+		name string
+		path string
+		addr string
+		want int
+	}{
+		{"loopback index", "/", loopbackPeer, http.StatusOK},
+		{"tailnet index", "/", phonePeer, http.StatusOK},
+		{"tailnet asset", "/assets/app.js", phonePeer, http.StatusOK},
+		{"lan index blocked", "/", lanPeer, http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+			req.RemoteAddr = tc.addr
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != tc.want {
+				t.Fatalf("GET %s from %s = %d, want %d", tc.path, tc.addr, rec.Code, tc.want)
+			}
+			if tc.want == http.StatusOK {
+				if rec.Header().Get("X-Content-Type-Options") != "nosniff" ||
+					rec.Header().Get("X-Frame-Options") != "DENY" ||
+					rec.Header().Get("Content-Security-Policy") == "" {
+					t.Fatalf("missing security headers: %+v", rec.Header())
+				}
+			}
+		})
+	}
+
+	// GET /v2/admin/session across all 3 tiers.
+	var sess model.AdminSessionResponse
+	if code := doJSON(t, h, http.MethodGet, "/v2/admin/session", loopbackPeer, "", "", nil, &sess); code != http.StatusOK || !sess.Authenticated || sess.Tier != "loopback" {
+		t.Fatalf("loopback session = %d %+v", code, sess)
+	}
+	sess = model.AdminSessionResponse{}
+	if code := doJSON(t, h, http.MethodGet, "/v2/admin/session", trustedPeer, "", "", nil, &sess); code != http.StatusOK || !sess.Authenticated || sess.Tier != "trusted" {
+		t.Fatalf("trusted session = %d %+v", code, sess)
+	}
+	sess = model.AdminSessionResponse{}
+	if code := doJSON(t, h, http.MethodGet, "/v2/admin/session", phonePeer, "", "", nil, &sess); code != http.StatusOK || sess.Authenticated || sess.Tier != "none" || !sess.PasswordConfigured {
+		t.Fatalf("phone unauth session = %d %+v", code, sess)
+	}
+
+	// Wrong password -> 401.
+	badBody, _ := json.Marshal(model.AdminLoginRequest{Password: "wrong"})
+	badReq := httptest.NewRequest(http.MethodPost, "/v2/admin/login", bytes.NewReader(badBody))
+	badReq.RemoteAddr = phonePeer
+	badReq.Header.Set("Content-Type", "application/json")
+	badReq.Header.Set(auth.UIHeader, "1")
+	badRec := httptest.NewRecorder()
+	h.ServeHTTP(badRec, badReq)
+	if badRec.Code != http.StatusUnauthorized {
+		t.Fatalf("wrong password login = %d, want 401", badRec.Code)
+	}
+
+	// Valid password -> 200 with HttpOnly SameSite=Strict cookie.
+	okBody, _ := json.Marshal(model.AdminLoginRequest{Password: "dashboard-pass"})
+	okReq := httptest.NewRequest(http.MethodPost, "/v2/admin/login", bytes.NewReader(okBody))
+	okReq.RemoteAddr = phonePeer
+	okReq.Header.Set("Content-Type", "application/json")
+	okReq.Header.Set(auth.UIHeader, "1")
+	okRec := httptest.NewRecorder()
+	h.ServeHTTP(okRec, okReq)
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("valid login = %d body=%s", okRec.Code, okRec.Body.String())
+	}
+	var sessionCookie *http.Cookie
+	for _, c := range okRec.Result().Cookies() {
+		if c.Name == auth.SessionCookieName {
+			sessionCookie = c
+			break
+		}
+	}
+	if sessionCookie == nil || !sessionCookie.HttpOnly || sessionCookie.SameSite != http.SameSiteStrictMode {
+		t.Fatalf("unexpected session cookie: %+v", sessionCookie)
+	}
+
+	// GET with cookie -> 200.
+	statusReq := httptest.NewRequest(http.MethodGet, "/v2/admin/status", nil)
+	statusReq.RemoteAddr = phonePeer
+	statusReq.AddCookie(sessionCookie)
+	statusRec := httptest.NewRecorder()
+	h.ServeHTTP(statusRec, statusReq)
+	if statusRec.Code != http.StatusOK {
+		t.Fatalf("status with cookie = %d, want 200", statusRec.Code)
+	}
+
+	// PUT with cookie and NO X-NetLock-UI -> 403.
+	delayBody, _ := json.Marshal(model.SetDelayRequest{DelayMinutes: 90})
+	noUIMut := httptest.NewRequest(http.MethodPut, "/v2/admin/groups/default/delay", bytes.NewReader(delayBody))
+	noUIMut.RemoteAddr = phonePeer
+	noUIMut.AddCookie(sessionCookie)
+	noUIRec := httptest.NewRecorder()
+	h.ServeHTTP(noUIRec, noUIMut)
+	if noUIRec.Code != http.StatusForbidden {
+		t.Fatalf("cookie mutation without UI header = %d, want 403", noUIRec.Code)
+	}
+
+	// PUT with cookie AND X-NetLock-UI: 1 -> 200.
+	uiMut := httptest.NewRequest(http.MethodPut, "/v2/admin/groups/default/delay", bytes.NewReader(delayBody))
+	uiMut.RemoteAddr = phonePeer
+	uiMut.Header.Set(auth.UIHeader, "1")
+	uiMut.AddCookie(sessionCookie)
+	uiRec := httptest.NewRecorder()
+	h.ServeHTTP(uiRec, uiMut)
+	if uiRec.Code != http.StatusOK {
+		t.Fatalf("cookie mutation with UI header = %d, want 200 body=%s", uiRec.Code, uiRec.Body.String())
+	}
+
+	// Logout -> 200, then old cookie -> 401.
+	logoutReq := httptest.NewRequest(http.MethodPost, "/v2/admin/logout", nil)
+	logoutReq.RemoteAddr = phonePeer
+	logoutReq.Header.Set(auth.UIHeader, "1")
+	logoutReq.AddCookie(sessionCookie)
+	logoutRec := httptest.NewRecorder()
+	h.ServeHTTP(logoutRec, logoutReq)
+	if logoutRec.Code != http.StatusOK {
+		t.Fatalf("logout = %d, want 200", logoutRec.Code)
+	}
+
+	afterReq := httptest.NewRequest(http.MethodGet, "/v2/admin/status", nil)
+	afterReq.RemoteAddr = phonePeer
+	afterReq.AddCookie(sessionCookie)
+	afterRec := httptest.NewRecorder()
+	h.ServeHTTP(afterRec, afterReq)
+	if afterRec.Code != http.StatusUnauthorized {
+		t.Fatalf("status after logout = %d, want 401", afterRec.Code)
+	}
+
+	// Cross-origin mutation from loopback -> 403.
+	evilReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8765/v2/admin/groups/default/schedules/bed/disable", nil)
+	evilReq.RemoteAddr = loopbackPeer
+	evilReq.Header.Set("Origin", "https://evil.example")
+	evilRec := httptest.NewRecorder()
+	h.ServeHTTP(evilRec, evilReq)
+	if evilRec.Code != http.StatusForbidden {
+		t.Fatalf("cross-origin loopback mutation = %d, want 403", evilRec.Code)
 	}
 }

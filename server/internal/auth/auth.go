@@ -10,12 +10,18 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
 const (
 	ActorHeader              = "X-NetLock-Actor"
+	UIHeader                 = "X-NetLock-UI"
+	SessionCookieName        = "netlock_session"
 	DefaultTailscaleSockPath = "/run/tailscale/tailscaled.sock"
+	SessionTTL               = 24 * time.Hour
+	MaxLoginFailures         = 5
+	LoginLockoutWindow       = 60 * time.Second
 	maxActorLength           = 64
 	whoisTimeout             = 500 * time.Millisecond
 )
@@ -32,6 +38,12 @@ type Guard struct {
 	adminToken   string
 	trustedNodes map[string]bool
 	resolvePeer  PeerResolver
+
+	mu           sync.Mutex
+	passwordHash string
+	sessions     map[string]time.Time
+	failures     map[string][]time.Time
+	nowFn        func() time.Time
 }
 
 func NewGuard(adminToken string, trustedNodes []string, resolvePeer PeerResolver) *Guard {
@@ -46,7 +58,40 @@ func NewGuard(adminToken string, trustedNodes []string, resolvePeer PeerResolver
 		adminToken:   adminToken,
 		trustedNodes: trusted,
 		resolvePeer:  resolvePeer,
+		sessions:     map[string]time.Time{},
+		failures:     map[string][]time.Time{},
+		nowFn:        time.Now,
 	}
+}
+
+func (g *Guard) SetPasswordHash(hash string) {
+	g.mu.Lock()
+	g.passwordHash = strings.TrimSpace(hash)
+	g.mu.Unlock()
+}
+
+func (g *Guard) SetClock(fn func() time.Time) {
+	g.mu.Lock()
+	if fn == nil {
+		g.nowFn = time.Now
+	} else {
+		g.nowFn = fn
+	}
+	g.mu.Unlock()
+}
+
+func (g *Guard) PasswordConfigured() bool {
+	g.mu.Lock()
+	ok := g.passwordHash != ""
+	g.mu.Unlock()
+	return ok
+}
+
+func (g *Guard) nowLocked() time.Time {
+	if g.nowFn == nil {
+		return time.Now()
+	}
+	return g.nowFn()
 }
 
 func parseRemoteIP(remoteAddr string) (netip.Addr, bool) {
@@ -112,6 +157,50 @@ func (g *Guard) isTrustedPeer(r *http.Request) bool {
 	return peer != "" && g.trustedNodes[peer]
 }
 
+func (g *Guard) hasValidBearer(r *http.Request) bool {
+	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	return ok && g.adminToken != "" && subtle.ConstantTimeCompare([]byte(token), []byte(g.adminToken)) == 1
+}
+
+func (g *Guard) hasValidSession(r *http.Request) bool {
+	cookie, err := r.Cookie(SessionCookieName)
+	if err != nil || cookie.Value == "" {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	exp, ok := g.sessions[cookie.Value]
+	if !ok {
+		return false
+	}
+	now := g.nowLocked()
+	if !now.Before(exp) {
+		delete(g.sessions, cookie.Value)
+		return false
+	}
+	g.sessions[cookie.Value] = now.Add(SessionTTL)
+	return true
+}
+
+func (g *Guard) SessionInfo(r *http.Request) (authenticated bool, tier string) {
+	if IsLoopback(r.RemoteAddr) {
+		return true, "loopback"
+	}
+	if !IsTailnet(r.RemoteAddr) {
+		return false, "none"
+	}
+	if g.isTrustedPeer(r) {
+		return true, "trusted"
+	}
+	if g.hasValidBearer(r) {
+		return true, "bearer"
+	}
+	if g.hasValidSession(r) {
+		return true, "session"
+	}
+	return false, "none"
+}
+
 func (g *Guard) CheckAdmin(r *http.Request) (int, error) {
 	if IsLoopback(r.RemoteAddr) {
 		return 0, nil
@@ -122,12 +211,95 @@ func (g *Guard) CheckAdmin(r *http.Request) (int, error) {
 	if g.isTrustedPeer(r) {
 		return 0, nil
 	}
+	if g.hasValidBearer(r) || g.hasValidSession(r) {
+		return 0, nil
+	}
+	return http.StatusUnauthorized, errors.New("authentication required")
+}
 
-	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if !ok || g.adminToken == "" || subtle.ConstantTimeCompare([]byte(token), []byte(g.adminToken)) != 1 {
-		return http.StatusUnauthorized, errors.New("valid bearer token required")
+func (g *Guard) CheckSameOrigin(r *http.Request) (int, error) {
+	switch r.Method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return 0, nil
+	}
+
+	if sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); sfs != "" {
+		if sfs != "same-origin" && sfs != "none" {
+			return http.StatusForbidden, errors.New("cross-site request rejected")
+		}
+	}
+	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+		u, err := url.Parse(origin)
+		if err != nil || u.Host == "" || !strings.EqualFold(u.Host, r.Host) {
+			return http.StatusForbidden, errors.New("cross-origin request rejected")
+		}
+	}
+	if !IsLoopback(r.RemoteAddr) && !g.isTrustedPeer(r) && !g.hasValidBearer(r) {
+		if _, err := r.Cookie(SessionCookieName); err == nil {
+			if r.Header.Get(UIHeader) != "1" {
+				return http.StatusForbidden, errors.New("missing UI request header")
+			}
+		}
 	}
 	return 0, nil
+}
+
+func (g *Guard) LoginWithPassword(r *http.Request, password string) (string, int, error) {
+	if status, err := g.CheckDevice(r); status != 0 {
+		return "", status, err
+	}
+
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	if g.passwordHash == "" {
+		return "", http.StatusServiceUnavailable, errors.New("admin password not configured")
+	}
+
+	ipKey := r.RemoteAddr
+	if addr, ok := parseRemoteIP(r.RemoteAddr); ok {
+		ipKey = addr.String()
+	}
+
+	now := g.nowLocked()
+	cutoff := now.Add(-LoginLockoutWindow)
+	recent := g.failures[ipKey][:0]
+	for _, ts := range g.failures[ipKey] {
+		if ts.After(cutoff) {
+			recent = append(recent, ts)
+		}
+	}
+	if len(recent) == 0 {
+		delete(g.failures, ipKey)
+	} else {
+		g.failures[ipKey] = recent
+	}
+	if len(recent) >= MaxLoginFailures {
+		return "", http.StatusTooManyRequests, errors.New("too many failed attempts; try again later")
+	}
+
+	if !VerifyPassword(password, g.passwordHash) {
+		g.failures[ipKey] = append(g.failures[ipKey], now)
+		return "", http.StatusUnauthorized, errors.New("invalid password")
+	}
+
+	delete(g.failures, ipKey)
+	token, err := generateSessionToken()
+	if err != nil {
+		return "", http.StatusInternalServerError, err
+	}
+	g.sessions[token] = now.Add(SessionTTL)
+	return token, 0, nil
+}
+
+func (g *Guard) Logout(r *http.Request) {
+	cookie, err := r.Cookie(SessionCookieName)
+	if err != nil || cookie.Value == "" {
+		return
+	}
+	g.mu.Lock()
+	delete(g.sessions, cookie.Value)
+	g.mu.Unlock()
 }
 
 func sanitizeActor(raw string) string {
@@ -148,6 +320,9 @@ func (g *Guard) ActorLabel(r *http.Request) string {
 	if IsLoopback(r.RemoteAddr) {
 		if actor := sanitizeActor(r.Header.Get(ActorHeader)); actor != "" {
 			return "cli:" + actor
+		}
+		if r.Header.Get(UIHeader) == "1" {
+			return "web@localhost"
 		}
 		return "cli@localhost"
 	}

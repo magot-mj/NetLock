@@ -100,6 +100,16 @@ func (s *JSONStore) LoadConfig(defaultTimezone string) (model.ServerConfig, erro
 	return cfg, nil
 }
 
+func (s *JSONStore) SaveConfig(cfg model.ServerConfig) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if cfg.TrustedAdminNodes == nil {
+		cfg.TrustedAdminNodes = []string{}
+	}
+	return writeJSONAtomic(s.configPath, cfg)
+}
+
 // State Load/Save & Non-Nil Normalization
 func (s *JSONStore) LoadState(defaultTimezone string) (*model.ServerState, error) {
 	s.mu.Lock()

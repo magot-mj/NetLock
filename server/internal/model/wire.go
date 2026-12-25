@@ -63,3 +63,14 @@ type AssignDeviceGroupRequest struct {
 type AuditResponse struct {
 	Events []AuditEvent `json:"events"`
 }
+
+type AdminSessionResponse struct {
+	Authenticated      bool   `json:"authenticated"`
+	Tier               string `json:"tier"`
+	Actor              string `json:"actor,omitempty"`
+	PasswordConfigured bool   `json:"passwordConfigured"`
+}
+
+type AdminLoginRequest struct {
+	Password string `json:"password"`
+}

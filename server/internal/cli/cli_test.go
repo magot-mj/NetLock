@@ -285,7 +285,7 @@ func TestCLIScheduleEditPreservesOmittedFlagsAndExpiryCap(t *testing.T) {
 func TestCLIQueuedSecondItemPrintsPendingId(t *testing.T) {
 	ts := startTestHTTPServer(t)
 
-	code, out1, errOut := execCLI(t, ts.URL, "delay", "set", "15")
+	code, out1, errOut := execCLI(t, ts.URL, "delay", "set", "5")
 	if code != 0 || !strings.Contains(out1, "id=p-") || !strings.Contains(out1, "effective=") {
 		t.Fatalf("queued #1 code=%d out=%q err=%q", code, out1, errOut)
 	}
