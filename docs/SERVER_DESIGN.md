@@ -1,7 +1,7 @@
 # NetLock Server Design (`netlock-server`)
 
 **Date:** 2026-12-17  
-**Status:** Implemented & Verified (v2.0.0 — ready for Android v1.1 cutover)  
+**Status:** In Progress — v2.1.0 polish & schema parity for Android v1.1 cutover  
 **Language & Stack:** Go (standard library only — zero third-party dependencies)  
 **Binary:** Single compiled binary `netlock` (`netlock serve` + `netlock ctl`)  
 **Code Location:** `netlock/server/` (replaces `sync-server/` once verified)  
@@ -19,9 +19,9 @@
    - On-device policy evaluation computes:
      `effectivePolicy = stricter(groupPolicy, localPolicy)`
      A device can always add stricter local rules, but can never weaken or overwrite its group policy.
-2. **Double-Layer Anti-Bypass:**
-   - **Layer 1 (Server):** Group tightenings apply immediately and bump `revision`. Group loosenings enter that group's **strict serial FIFO pending queue** and enforce **Active-Schedule Lock-In** (`max(normalDelayEnd, currentActiveWindowEnd)`).
-   - **Layer 2 (Device):** Even if server state were wiped, rolled back, or manually edited on disk, Android devices still pass pulled group changes through their local `DelayClassifier` and monotonic `BOOT_COUNT`-anchored delay timers before loosening locally.
+2. **Single-Delay Group Anti-Bypass + Local Monotonic Layer:**
+   - **Server (Group Scope):** Group tightenings apply immediately and bump `revision`. Group loosenings enter that group's **strict serial FIFO pending queue** and enforce **Active-Schedule Lock-In** (`max(normalDelayEnd, currentActiveWindowEnd)`), even when `delayMinutes == 0`.
+   - **Device (Pull & Local Scope):** Phones trust the Fedora server and apply matured group policy snapshots directly on pull (1× delay, tracking `(groupId, groupRevision)` to avoid group-switch revision rollback), while enforcing local monotonic `BOOT_COUNT`-anchored timers for `LOCAL` rules, Kill Switches, and Device Owner release.
 
 ---
 
@@ -81,8 +81,8 @@ All runtime state lives outside the Git repo under `~/.local/share/netlock` (`ch
      - `groups`: `map[groupId]*Group`
        - `id`, `name`, `timezone` (IANA), `revision`
        - `policy` (`GroupPolicy`):
-         - `delayMinutes` (int)
-         - `schedules`: `map[scheduleId]Schedule` (`startMin`, `endMin`, `updatedAtMs`, `allowEssentialApps: bool`, etc.)
+         - `delayMinutes` (int, `0..1440`, 24h cap)
+         - `schedules`: `map[scheduleId]Schedule` (`startMin`, `endMin`, `updatedAtMs`, `allowEssentialApps: bool`, `suspendNonEssential: bool`, `expiresAtMs: int64` in `1..90` days, default `30` days, etc.)
          - `hardening`: `Hardening` (`lockVpn` defaults to `false`)
          - `dns`: `DnsConfig`
          - `allowedPackages`: `[]string`
@@ -129,7 +129,7 @@ All policy classification and evaluation functions are pure (zero I/O) with an e
 ### Tightening vs. Loosening Rules
 - **Immediate (tightening):**
   - Increase `delayMinutes`
-  - Add, enable, or expand a `Schedule` (10,080-minute weekly coverage superset), tighten `allowEssentialApps` (`true -> false`), add `blockedPackages`, or enable `blockAllInternet`
+  - Add, enable, or expand a `Schedule` (10,080-minute weekly coverage superset), tighten `allowEssentialApps` (`true -> false`), enable `suspendNonEssential` (`false -> true`), extend `expiresAtMs`, reactivate an expired schedule (refreshes `expiresAtMs` to `+30d`), add `blockedPackages`, or enable `blockAllInternet`
   - Enable any `Hardening` flag
   - Tighten `DnsConfig` (`OFF -> SYSTEM_DEFAULT/LOCKED_HOST`, `SYSTEM_DEFAULT -> LOCKED_HOST`)
   - Remove packages from `allowedPackages`
@@ -137,7 +137,7 @@ All policy classification and evaluation functions are pure (zero I/O) with an e
   - Create a group, or assign a device to a group whose policy is equal or stricter across every dimension
 - **Delay-Gated (loosening → queued):**
   - Decrease `delayMinutes`
-  - Disable, delete, or narrow a `Schedule`, set `allowEssentialApps` (`false -> true`), remove `blockedPackages`, or disable `blockAllInternet`
+  - Disable, delete, or narrow a `Schedule`, set `allowEssentialApps` (`false -> true`), disable `suspendNonEssential` (`true -> false`), shorten `expiresAtMs`, remove `blockedPackages`, or disable `blockAllInternet`
   - Disable any `Hardening` flag
   - Loosen `DnsConfig` (`LOCKED_HOST -> SYSTEM_DEFAULT/OFF`, `SYSTEM_DEFAULT -> OFF`, or changing `LOCKED_HOST` hostname)
   - Add packages to `allowedPackages`
@@ -147,7 +147,7 @@ All policy classification and evaluation functions are pure (zero I/O) with an e
 ### Strict Serial FIFO Pending Queue
 - Only `pendingQueue[0]` actively counts down (`startedAtMs` and `effectiveAtMs` populated; status `ACTIVE`).
 - Items at index `1+` stay paused (`startedAtMs = null`, `effectiveAtMs = null`; status `QUEUED`) and cannot be reordered.
-- **Maturation:** Runs on every read/write and via a 1-minute server background ticker. When `nowMs >= pendingQueue[0].effectiveAtMs`, item `0` applies, `group.revision` bumps, an `applied` event is written to `audit.jsonl`, item `0` is popped, and the new `pendingQueue[0]` (if any) starts its countdown fresh from `nowMs` using the then-current `delayMinutes` + Active-Schedule Lock-In.
+- **Maturation:** Runs on every read/write and via a 1-minute server background ticker. `MatureGroup` also auto-disables any enabled schedule with `expiresAtMs > 0 && nowMs >= expiresAtMs` (`Actor: "system:expiry"`, `Action: "schedule_expire"`). When `nowMs >= pendingQueue[0].effectiveAtMs`, item `0` applies, `group.revision` bumps, an `applied` event is written to `audit.jsonl`, item `0` is popped, and the new `pendingQueue[0]` (if any) starts its countdown fresh from `nowMs` using the then-current `delayMinutes` + Active-Schedule Lock-In.
 - **Deduplication (`dedupKey`):**
   - Keys: `delay`, `hardening`, `dns`, `allowed_apps`, `lan`, `schedule:<scheduleId>`, `device_group:<deviceId>`.
   - Queueing another loosening with an existing `dedupKey` updates that entry's payload in place without resetting/shortening an active countdown or jumping ahead in the FIFO queue.
@@ -158,6 +158,7 @@ All policy classification and evaluation functions are pure (zero I/O) with an e
 - When a schedule-loosening action (`disable_schedule`, `delete_schedule`, `loosen_schedule`) or a loosening `loosen_device_group` reaches index `0`, the engine checks whether the target schedule (or any schedule in the old group for a group move) is currently active in `group.timezone`:
   - If active and **not** a continuous 24/7 schedule (`startMin == endMin` on all 7 days):
     `effectiveAtMs = max(nowMs + delayMinutes, currentActiveWindowEndMs)`
+  - Active non-24/7 windows still lock in schedule loosenings and loosening group moves even when `delayMinutes == 0`.
   - Continuous 24/7 schedules fall back to normal `delayMinutes` so they remain editable.
 
 ### Unified `PendingAction` `"type"` Tags (Go & Kotlin)
@@ -198,7 +199,7 @@ All policy classification and evaluation functions are pure (zero I/O) with an e
 | --- | --- | --- |
 | **Health** | `GET /health` | Server time (`serverTimeMs`), global `revision`, ok status |
 | **Device** | `GET /v2/device/policy?deviceId=...&deviceName=...&appVersion=...` | Auto-register if new (`default`), mature FIFO queue, update heartbeat, return assigned group policy snapshot + revision |
-| **Device** | `POST /v2/device/heartbeat` | Record `lastSeenMs`, `lastPulledRevision`, `appVersion` |
+| **Device** | `POST /v2/device/heartbeat` | Record `lastSeenMs`, optional `lastPulledRevision` (`*int64`, omitted leaves stored value unchanged), `appVersion` |
 | **Admin** | `GET /v2/admin/status` | Full overview (groups, devices, pending queues, `serverTimeMs`, `revision`) |
 | **Admin** | `GET /v2/admin/groups`, `POST /v2/admin/groups` | List groups; create group (optional `cloneFrom`) |
 | **Admin** | `GET /v2/admin/groups/{id}`, `DELETE /v2/admin/groups/{id}` | Inspect group; delete custom empty group |
@@ -221,7 +222,7 @@ Defaults to `http://127.0.0.1:8765` on Fedora; accepts global `--server` (`NETLO
 - `netlock ctl status`
 - `netlock ctl group list | create <id> [--name ...] [--tz ...] [--clone-from <group>] | show <id> | delete <id>`
 - `netlock ctl device list | assign <deviceId-or-name> <groupId>`
-- `netlock ctl schedule list|add|edit|set|enable|disable|delete [--group default] ...` (`add`/`edit`/`set` are aliases)
+- `netlock ctl schedule list|add|edit|set|enable|disable|delete [--group default] [--suspend-others] [--expires-days <1..90>] ...` (`--expires-days` defaults to `30`; `add`/`set` create/replace full schedules, while `edit` performs a partial fetch-and-patch overriding only explicitly passed flags, matching `hardening set`)
 - `netlock ctl delay set <minutes> [--group default]`
 - `netlock ctl hardening set [--group default] [--lock-vpn=...] [--lock-dns=...] ...` (partial update — fetches current group first and only overrides flags explicitly passed)
 - `netlock ctl dns set [--group default] --mode <SYSTEM_DEFAULT|OFF|LOCKED_HOST> [--host ...]`
@@ -254,8 +255,11 @@ Defaults to `http://127.0.0.1:8765` on Fedora; accepts global `--server` (`NETLO
 | Data directory | `~/.local/share/netlock` (`0700` / `0600`) | Separate from Git repo; starts fresh without migrating legacy `sync_state.json` |
 | Network listeners | Dual listener (`127.0.0.1:8765` + `100.106.217.111:8765`) | LAN never bound; non-Tailnet rejected `403` |
 | Admin auth boundary | Loopback trusted + Tailscale `trustedAdminNodes` (via `whois`) or Bearer token + Option C actor labeling | Constant-time compare; `X-NetLock-Actor` used on loopback only; phones on Tailnet remain read-only |
-| Anti-bypass enforcement | Dual-layer (Server + Phone) | Server runs FIFO pending queue + Active-Schedule Lock-In (group timezone) |
+| Anti-bypass enforcement | Single-delay server queue + local monotonic timers | Trust Fedora server on group pull (track `(groupId, groupRevision)`); server enforces FIFO queue + Active-Schedule Lock-In even when `delayMinutes == 0` |
 | Group isolation | `default` + strictly isolated custom groups (`--clone-from` supported) | Unregistered devices auto-land in `default`; non-empty custom groups cannot be deleted |
 | Device model & casing | `Device{Id, Name}` + `Id` word casing | Applied across Go & Kotlin |
 | Unified Go/JSON/Kotlin schema | 1:1 field & JSON key parity | `Schedule`, `Hardening`, `DnsConfig`, `PendingAction`, `allowLan`, `allowedPackages`, `dns`, `*Ms`, `startMin`/`endMin`, `timestampMs`; `PolicyRepository.migrateLegacyJson()` handles `v1.0.0` device upgrades |
 | Legacy `/v1/sync` & migration | Dropped | Go server exposes clean `/health` + `/v2/*` and starts fresh without `sync_state.json` import; Python `sync-server/` stays running until `v1.1` cutover |
+| Hard caps & schedule expiry (`v2.1.0`) | `delayMinutes` max `1440` (24h); `expiresAtMs` `1..90` days | Default schedule expiry `30d`; auto-disables on expiry, 1-step reactivate refreshes to `+30d` |
+| Opt-in app suspension (`v2.1.0`) | `Schedule.suspendNonEssential` (`default false`) | `false -> true` immediate; `true -> false` delay-gated |
+| Essential app dependencies & `NotificationListener` | Dropped | Keeping `com.google.android.gms` blackholed eliminates shared-GMS FCM push leaks with zero extra schema/services; Blind Focus deferred to Optional Extras |
