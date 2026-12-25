@@ -1,50 +1,68 @@
 # NetLock — Android Device Owner Productivity & Internet Lock (Andoff Replacement)
 
-NetLock is a from-scratch Kotlin + Jetpack Compose Android app built specifically for **Device Owner (Android Enterprise DPC)** enforcement on **Samsung One UI** (Android 10+ / One UI 2+), with optional **Tailscale cross-device sync** and per-item **This Device / All Devices** scoping.
+NetLock is a from-scratch Kotlin + Jetpack Compose Android app (`v1.1.0`) built for **Device Owner (Android Enterprise DPC)** enforcement on **Samsung One UI** (Android 10+ / One UI 2+), paired with a zero-dependency **Go `v2.1.0` Server-Authoritative Group Master** over Tailscale.
 
 ## Documentation
 
-- **[App Usage Documentation (User Guide)](docs/USER_GUIDE.md)** — Samsung One UI ADB provisioning, screen-by-screen walkthrough, Local vs. All-Devices scoping, Fedora/Windows Tailscale sync setup, safe Device Owner release, and troubleshooting.
-- **[App Development Documentation (Developer Guide)](docs/DEVELOPER_GUIDE.md)** — Architecture, data flow, Device Protected Storage schema, monotonic timer & superset classifier internals, Android 29–35 DPC constraints, Blackhole VPN internals, sync wire protocol, build/test commands, and extension guide.
+- **[App Usage Documentation (User Guide)](docs/USER_GUIDE.md)** — Samsung One UI ADB provisioning, screen-by-screen walkthrough, Group vs. Local policy rules, Fedora Go server `systemd` setup, safe Device Owner release, and troubleshooting.
+- **[App Development Documentation (Developer Guide)](docs/DEVELOPER_GUIDE.md)** — Architecture, data flow, Device Protected Storage `.bak` recovery, `spec/` schema generator & shared conformance suite, `./dev.sh` workflow, DPC & Blackhole VPN internals, and `/v2/device/*` sync protocol.
 - **[Go Server Architecture (v2 Design)](docs/SERVER_DESIGN.md)** — Server-Authoritative Group Master (`netlock/server/`), isolated device groups, FIFO anti-bypass queue, dual-listener auth, and CLI spec.
-- **[Feature Roadmap](docs/ROADMAP.md)** — Planned `v1.1+` triggers, block actions, device groups, and usability improvements.
+- **[Feature Roadmap](docs/ROADMAP.md)** — Completed `v1.1.0` features and planned future triggers/block actions.
 
 ## Security & Anti-Bypass Model
 
 NetLock follows the Andoff / Pluckeye golden rule:
-- **Tightening is immediate** — starting or extending the Kill Switch, adding blackout schedules, adding blocked apps, increasing the delay, enabling Device Owner restrictions, or switching an item to **All Devices** take effect immediately.
-- **Loosening waits for your Delay** — shortening or deleting active schedules, lowering the delay, disabling Device Owner restrictions, unlocking Private DNS, switching a synced item back to **This Device**, or releasing Device Owner privilege must wait out `delayMinutes`. Pending changes can be cancelled immediately at any time.
-- **One-Tap Whole-Internet Kill Switch** — engages an **Always-On Lockdown Blackhole VPN** (`BlackholeVpnService`) that sinks all IPv4 (`0.0.0.0/0`) and IPv6 (`::/0`) traffic, forces Private DNS Off, and locks VPN/DNS settings with **no early unlock**. **Kill Switches are strictly local and never sync between devices.**
-- **Monotonic Tamper-Resistant Timers** — remaining time for both the Kill Switch and Pending Changes uses `max(wallRemaining, monotonicElapsedRemaining)` anchored by `BOOT_COUNT`, preventing system clock manipulation from bypassing timers.
+- **Tightening is immediate** — starting or extending the Kill Switch, disabling essential apps on an active Kill Switch, adding blackout schedules, adding blocked apps, increasing the delay, enabling Device Owner restrictions, or blocking LAN takes effect immediately (and supersedes matching pending loosenings).
+- **Loosening waits for your Delay** — shortening, disabling, or deleting schedules, lowering the delay, disabling Device Owner restrictions, unlocking Private DNS, enabling LAN, adding essential apps, or releasing Device Owner must wait out `effectiveDelayMinutes = max(local, group)`.
+- **Strict Serial FIFO Pending Queue** — only `#1` (`ACTIVE`) counts down; items `#2+` stay `QUEUED (paused)` until the item ahead completes or is cancelled, blocking bulk parallel loosening.
+- **Active-Schedule Lock-In** — disabling, deleting, or loosening an active bounded schedule waits until `max(normalDelayEnd, currentActiveWindowEnd)` even when `delayMinutes == 0` (continuous 24/7 schedules remain editable).
+- **Safety Caps & Expiry** — Kill Switch max **30 days (`43,200 min`)**, delay max **24 hours (`1,440 min`)**, and finite schedule expiry in **`1..90` days (default `30` days)** with one-click reactivation.
+- **One-Tap Whole-Internet Kill Switch** — engages an **Always-On Blackhole VPN** (`BlackholeVpnService`) that sinks all IPv4 (`0.0.0.0/0`) and IPv6 (`::/0`) traffic on RFC 2544/3849 TUN addresses, forces Private DNS Off when no essential apps bypass, defaults `Allow essential` **on** (one-way tighten `true → false`), and offers opt-in `Suspend others`. **Kill Switches are strictly local and never sync.**
+- **Opt-In LAN Bypass (API 33+)** — `allowLan` (default `false`) excludes RFC 1918, link-local, multicast, broadcast, and ULA subnets via `excludeRoute()` so local tools keep working during internet locks.
+- **Monotonic Tamper-Resistant Timers** — remaining time uses `max(wallRemaining, monotonicElapsedRemaining)` anchored by `BOOT_COUNT` and clamped to `0..durationMs` so neither clock jumps nor cold-boot RTC resets cheat or inflate timers.
 
-## Local vs. All-Devices Scoping & Tailscale Sync
+## Server-Authoritative Group Sync (`v1.1.0` + Go `v2.1.0`)
 
-Every **Blackout Schedule**, **Loosening Delay Policy**, **Device Owner Hardening**, and **Private DNS Policy** can be independently set to:
-- **This Device (`LOCAL`)** — stays strictly on that phone.
-- **All Devices (`ALL_DEVICES`)** — syncs with your other phones via your PC Tailscale Sync Server.
+The Go server ([server/](server/)) is the sole authority for **group policies** and **device-to-group assignments**. Phones are read-only subscribers for their assigned group over `/v2/device/*` and remain autonomous owners of their own **local rules** and **Kill Switches**.
 
-Anti-bypass sync rule: when another phone (or the sync server) pushes a **tightening** change, it applies immediately; when it pushes a **loosening** change, each phone starts its own local `delayMinutes` countdown before loosening locally.
+On every evaluation, the phone computes `effective(group, local)`:
+- `delayMinutes`: `max(local, group)`
+- `schedules`: union (local evaluated in device TZ, group in `group.timezone`)
+- `hardening`: bitwise OR per flag
+- `dns`: stricter mode (`OFF < SYSTEM_DEFAULT < LOCKED_HOST`)
+- `allowLan`: `local || group` (local `false → true` still waits out `effectiveDelayMinutes`)
+- `allowedPackages`: `local + group` (local additions wait out `effectiveDelayMinutes`; active rules with `allowEssentialApps = false` still force `emptySet()`)
 
-### Running the Tailscale Sync Server on Your PC
+Group changes use a **single 1× delay** on the Fedora server (phones track `(groupId, groupRevision)` and apply matured snapshots directly on pull without creating duplicate local pending items).
 
-The current `v1.0.0` sync server is a zero-dependency Python 3 script at [sync-server/netlock_sync_server.py](sync-server/netlock_sync_server.py) (with the zero-dependency Go `v2.1.0` replacement implemented in [server/](server/) and documented in [docs/SERVER_DESIGN.md](docs/SERVER_DESIGN.md)):
+### Running the Go Server on Your Fedora Host
 
-```bash
-python3 sync-server/netlock_sync_server.py
+Manage the zero-dependency Go `v2.1.0` server ([server/](server/)) with `./dev.sh`:
+
+```sh
+./dev.sh build          # Checks schema gen, builds ~/.local/bin/netlock + app-release.apk
+./dev.sh deploy-server  # Rebuilds binary, restarts netlock-sync.service, curls /health
+./dev.sh status         # Shows systemd state + netlock ctl status
 ```
 
-On first run it automatically detects your Tailscale IPv4 address (e.g. `100.88.65.106`), creates a persistent Bearer token in `sync-server/data/sync_config.json`, and prints the URL and token.
+Configure `~/.config/systemd/user/netlock-sync.service` to run:
 
-If Windows Firewall prompts or blocks port `8765` from your phones, allow inbound TCP `8765` on the Tailscale / Private profile:
-
-```powershell
-New-NetFirewallRule -DisplayName "NetLock Tailscale Sync" -Direction Inbound -Protocol TCP -LocalPort 8765 -Action Allow
+```ini
+ExecStart=%h/.local/bin/netlock serve --data-dir %h/.local/share/netlock --listen-local 127.0.0.1:8765 --listen-tailscale 100.106.217.111:8765
 ```
 
-Then on each phone, open **NetLock → Settings → Tailscale Sync**:
-1. Enable **Tailscale Sync**, enter `http://<your-pc-tailscale-ip>:8765`, paste the Bearer token, and set a Device Name (e.g. `Galaxy S23`).
-2. Tap **Save** then **Test** / **Sync Now**.
-3. **Important Tailscale Tip**: In **Settings → Device Owner Anti-Bypass Hardening**, leave **Lock VPN Settings** turned **off** if you want Tailscale to run between blackouts. NetLock automatically locks VPN settings anyway whenever a Kill Switch or whole-internet Blackout Schedule becomes active.
+Then on each phone, open **NetLock → Settings → Tailscale Sync**, enter `http://100.106.217.111:8765`, set a Device Name, tap **Save**, then **Test** / **Sync**. Leave **Lock VPN settings** **off** (now the default) so Tailscale stays connected between blackouts.
+
+## Unified Dev Script (`./dev.sh`)
+
+```sh
+./dev.sh gen                    # Regenerate Go/Kotlin types from spec/schema.json
+./dev.sh test                   # schemagen --check + Go vet/race tests + Android unit tests
+./dev.sh build                  # Build ~/.local/bin/netlock + signed app-release.apk
+./dev.sh deploy-server          # Build server, restart systemd unit, curl /health
+./dev.sh deploy-phone [serial]  # adb [-s serial] install -r app-release.apk
+./dev.sh status                 # systemctl status + netlock ctl status
+```
 
 ## Building the APK
 
@@ -53,7 +71,9 @@ This project targets **Java 17**, **compileSdk 35**, **minSdk 29 (Android 10)**.
 For real phones, build and install the signed **release** APK (`testOnly="false"`, production `60m` / `15m` delays):
 
 ```sh
-./gradlew assembleRelease testDebugUnitTest
+./dev.sh build
+# or Android only:
+sh ./gradlew assembleRelease testDebugUnitTest --no-daemon --offline
 ```
 
 The release APK is written to:
@@ -68,31 +88,32 @@ Android only allows provisioning a Device Owner when no accounts or secondary us
 1. On your Samsung phone, enable **Developer options** and **USB debugging**.
 2. Temporarily remove **all** accounts (Google, Samsung, Microsoft/OneDrive, etc.) from **Settings → Accounts and backup → Manage accounts** (you can sign right back in after Step 6).
 3. Ensure no secondary Android users or work profiles exist (Dual Messenger / Secure Folder often create user `95` or `150`). Verify:
-   ```powershell
+   ```sh
    adb shell pm list users
-   adb shell dumpsys account | Select-String "Accounts:"
+   adb shell dumpsys account | grep "Accounts:"
    ```
    Only User `0` and `Accounts: 0` should appear.
 4. Install NetLock:
-   ```powershell
-   adb install -r app/build/outputs/apk/release/app-release.apk
+   ```sh
+   ./dev.sh deploy-phone
+   # or: adb install -r app/build/outputs/apk/release/app-release.apk
    ```
 5. Provision NetLock as Device Owner:
-   ```powershell
+   ```sh
    adb shell dpm set-device-owner com.netlock.app/.dpc.NetLockDeviceAdminReceiver
    ```
 6. Sign back into your Samsung, Google, and other accounts.
 
 ## Samsung One UI Reliability Checklist
 
-1. Open **NetLock → Settings → Samsung One UI Reliability** and tap **Configure** on **Unrestricted Battery Usage**, **Exact Schedule Alarms**, and **VPN Status Notification**.
+1. Open **NetLock → Settings → Permissions Needed** and grant **Unrestricted Battery**, **Exact Alarms**, and **Notifications**.
 2. Open **Samsung Settings → Device care → Battery → Background usage limits → Never auto sleeping apps** and add **NetLock**.
 3. Keep **Block USB Debugging** off until you have verified your schedules and Kill Switch behavior.
 
 ## Releasing Device Owner (Uninstalling NetLock)
 
-1. Ensure no Kill Switch or Blackout Schedule is currently active.
-2. Go to **Settings → Danger Zone → Request Device Owner Release**.
-3. Wait for the delay timer in the **Pending** tab to reach `00:00:00`.
-4. Tap **Confirm Release** — NetLock cleanly unsuspends any suspended apps, clears Always-On VPN, clears all managed `UserManager` restrictions, lifts the uninstall block, and calls `clearDeviceOwnerApp`.
+1. Ensure no Kill Switch or schedule (local or group) is currently active.
+2. Go to **Settings → Release Device Owner**.
+3. Wait for the delay timer in the **Pending** tab to mature (you have a **15-minute** confirmation window once unlocked).
+4. Tap **Release** — NetLock cleanly unsuspends any suspended apps, clears Always-On VPN, restores opportunistic Private DNS, clears all managed `UserManager` restrictions, lifts the uninstall block, and calls `clearDeviceOwnerApp`.
 5. Uninstall NetLock normally.

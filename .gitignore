@@ -18,8 +18,3 @@ Thumbs.db
 *.jks
 *.keystore
 keystore.properties
-
-# Sync server runtime state & Python bytecode
-sync-server/data/
-**/__pycache__/
-*.pyc

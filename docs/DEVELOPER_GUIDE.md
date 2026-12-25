@@ -1,65 +1,75 @@
 # NetLock Developer Guide (App Development Documentation)
 
-Technical reference for building, testing, debugging, and extending **NetLock** (`com.netlock.app`) and its companion **Tailscale Sync Server**.
+Technical reference for building, testing, debugging, and extending **NetLock** (`com.netlock.app` `v1.1.0`), its **Go `v2.1.0` Server-Authoritative Group Master**, and its shared **`spec/`** schema & conformance suite.
 
 ---
 
 ## 1. Tech Stack & Project Layout
 
 ### Toolchain & Dependencies ([gradle/libs.versions.toml](../gradle/libs.versions.toml), [app/build.gradle.kts](../app/build.gradle.kts))
-- **Android SDK**: `compileSdk = 35`, `targetSdk = 35`, `minSdk = 29` (Android 10 / One UI 2+)
+- **Android SDK**: `compileSdk = 35`, `targetSdk = 35`, `minSdk = 29` (Android 10 / One UI 2+; `excludeRoute()` for `allowLan` uses API 33+)
 - **JVM / Kotlin / AGP / Gradle**: JVM bytecode target 17 (host OpenJDK 25), Kotlin `2.2.10`, Android Gradle Plugin `9.5.3`, Gradle `9.6.0`
 - **UI**: Jetpack Compose (BOM `2024.11.00`), Material 3, `material-icons-extended`
 - **Background & Serialization**: `androidx.work:work-runtime-ktx` (`2.10.0`), `kotlinx-serialization-json` (`1.7.3`), `kotlinx-coroutines-android` (`1.9.0`)
-- **Testing**: JUnit `4.13.2` (JVM unit tests) + Go `go test -race` (5 packages in `server/`) + Python 3 `unittest` (legacy `sync-server/`)
-- **Sync Server**: Zero-dependency Go `v2.1.0` Server-Authoritative Group Master (`server/`, stdlib only; ready for `v1.1` cutover). Legacy `v1.0.0` Python 3 server (`sync-server/`, stdlib `ThreadingHTTPServer`) stays running until cutover.
+- **Testing**: JUnit `4.13.2` (`49` JVM tests across `6` suites) + Go `go test -race` (`6` packages in `server/`) + shared JSON conformance vectors (`spec/conformance/*.json`)
+- **Sync Server**: Zero-dependency Go `v2.1.0` Server-Authoritative Group Master (`server/`, stdlib only).
+- **Schema Codegen**: Zero-dependency Go generator (`server/cmd/schemagen/`, stdlib `encoding/json` + `go/format`) generating 1:1 Go & Kotlin wire types/constants from `spec/schema.json`.
 
 ### Directory Structure
 ```text
 netlock/
-├── app/src/main/
-│   ├── AndroidManifest.xml
-│   ├── res/
-│   │   ├── values/{strings.xml, themes.xml}
-│   │   └── xml/{device_admin_receiver.xml, network_security_config.xml}
-│   └── java/com/netlock/app/
-│       ├── NetLockApp.kt                   # Application entrypoint, notification channel, WorkManager enqueue
-│       ├── MainActivity.kt                 # Single-activity Compose Scaffold + 4-tab navigation
-│       ├── model/
-│       │   ├── PolicyModels.kt             # NetLockPolicy, schedules, hardening, DNS, pending actions, scopes
-│       │   └── SyncModels.kt               # SyncPushPayload, SyncedPolicyBundle, HealthResponse
-│       ├── domain/                         # Pure Kotlin (zero android.* imports, 100% JVM-testable)
-│       │   ├── PolicyEvaluator.kt          # Maturation, monotonic timers, schedules, nextTransitionEpochMs
-│       │   ├── DelayClassifier.kt          # Tightening vs loosening classifier + mutation builders
-│       │   └── SyncMergeEngine.kt          # Anti-bypass remote merge + push payload builder
-│       ├── data/
-│       │   └── PolicyRepository.kt         # Direct-Boot Device Protected Storage JSON persistence
-│       ├── dpc/
-│       │   ├── NetLockDeviceAdminReceiver.kt
-│       │   ├── DpcController.kt            # DevicePolicyManager wrapper (VPN, DNS, restrictions, suspend)
-│       │   └── ProtectedPackages.kt        # System/dialer/launcher/IME allowlist excluded from suspension
-│       ├── vpn/
-│       │   └── BlackholeVpnService.kt      # Dual-stack IPv4/IPv6 TUN sinkhole + foreground service
-│       ├── scheduler/
-│       │   ├── PolicyEnforcer.kt           # Single-lock reconcile() orchestrator + AlarmManager scheduling
-│       │   ├── ReconcileReceiver.kt        # BOOT_COMPLETED, LOCKED_BOOT_COMPLETED, TIME_SET, alarms
-│       │   └── WatchdogWorker.kt           # 15-minute WorkManager safety reconciliation
-│       ├── sync/
-│       │   ├── TailscaleSyncClient.kt      # HttpURLConnection REST client (/health, /v1/sync)
-│       │   ├── SyncManager.kt              # Single-lock sync coordinator + identity initialization
-│       │   └── SyncWorker.kt               # 15-minute connected-network WorkManager sync
-│       └── ui/
-│           ├── theme/Theme.kt              # Light/dark + Android 12+ dynamic Material 3 theme
-│           ├── NetLockViewModel.kt         # 1s ticker StateFlow, app list loader, mutation & sync dispatch
-│           └── screens/{ControlScreen,SchedulesScreen,PendingScreen,SettingsScreen}.kt
-├── app/src/test/java/com/netlock/app/domain/
-│   ├── PolicyEvaluatorTest.kt
-│   ├── DelayClassifierTest.kt
-│   └── SyncMergeEngineTest.kt
-├── server/                                 # Go v2.1.0 Server-Authoritative Group Master (stdlib only)
-└── sync-server/
-    ├── netlock_sync_server.py
-    └── test_sync_server.py
+├── dev.sh                                  # Unified bash runner (gen, test, build, deploy-server, deploy-phone, status)
+├── spec/
+│   ├── schema.json                         # Single source of truth for shared constants, enums, and DTOs
+│   └── conformance/                        # Shared JSON fixtures run by BOTH Go and Kotlin test suites
+│       ├── dns_order.json
+│       ├── active_window.json
+│       ├── schedule_superset.json
+│       └── wire_roundtrip.json
+├── app/src/main/java/com/netlock/app/
+│   ├── NetLockApp.kt                       # Application entrypoint, notification channel, WorkManager enqueue
+│   ├── MainActivity.kt                     # Single-activity Compose Scaffold + 4-tab navigation
+│   ├── model/
+│   │   ├── GeneratedSchema.kt              # GENERATED by schemagen — DO NOT EDIT (Hardening, DnsConfig, Schedule, GroupPolicy, etc.)
+│   │   ├── PolicyModels.kt                 # Android-only models (NetLockPolicy, KillSwitchState, PendingChange, PendingAction, EvaluationResult)
+│   │   └── SyncModels.kt                   # v2 DTOs (ServerPendingItem, GroupSnapshot, DevicePolicyResponse, DeviceHeartbeatRequest)
+│   ├── domain/                             # Pure Kotlin (zero android.* imports, 100% JVM-testable)
+│   │   ├── PolicyEvaluator.kt              # Expiry, strict FIFO queue, monotonic timers, Active-Schedule Lock-In, effective(group, local)
+│   │   ├── DelayClassifier.kt              # Tightening vs loosening, mixed hardening split, dedup, DNS/superset helpers
+│   │   └── GroupSyncEngine.kt              # Pull-only v2 snapshot applier + (groupId, groupRevision) check
+│   ├── data/
+│   │   └── PolicyRepository.kt             # Direct-Boot Device Protected Storage JSON + fsync + .bak recovery
+│   ├── dpc/
+│   │   ├── NetLockDeviceAdminReceiver.kt
+│   │   ├── DpcController.kt                # Idempotent DevicePolicyManager wrapper (VPN, DNS, restrictions, suspend)
+│   │   └── ProtectedPackages.kt            # System/dialer/launcher/IME allowlist + getNonEssentialSuspendablePackages()
+│   ├── vpn/
+│   │   └── BlackholeVpnService.kt          # Dual-stack RFC 2544/3849 TUN sinkhole + API 33+ excludeRoute() + AutoCloseInputStream
+│   ├── scheduler/
+│   │   ├── PolicyEnforcer.kt               # Single-lock reconcile() orchestrator + AlarmManager scheduling
+│   │   ├── ReconcileReceiver.kt            # BOOT_COMPLETED, LOCKED_BOOT_COMPLETED, TIME_SET, alarms
+│   │   └── WatchdogWorker.kt               # 15-minute WorkManager safety reconciliation
+│   ├── sync/
+│   │   ├── TailscaleSyncClient.kt          # HttpURLConnection REST client (/health, /v2/device/policy, /v2/device/heartbeat)
+│   │   ├── SyncManager.kt                  # Single-lock heartbeat-first sync coordinator + identity init
+│   │   └── SyncWorker.kt                   # 15-minute connected-network WorkManager sync
+│   └── ui/
+│       ├── theme/Theme.kt
+│       ├── NetLockViewModel.kt             # 1s ticker StateFlow, atomic repo.update mutations, serverPending UI items
+│       └── screens/{ControlScreen,SchedulesScreen,PendingScreen,SettingsScreen}.kt
+├── app/src/test/java/com/netlock/app/
+│   ├── data/PolicyRepositoryTest.kt        # 6 tests (atomic write, .bak recovery, legacy JSON migration)
+│   ├── domain/ConformanceTest.kt           # 4 tests (shared spec/conformance/*.json runner)
+│   ├── domain/DelayClassifierTest.kt       # 17 tests (FIFO, lock-in, expiry, allowLan, caps, mixed hardening)
+│   ├── domain/GroupSyncEngineTest.kt       # 3 tests ((groupId, groupRevision), 1x delay, Go JSON parity)
+│   ├── domain/PolicyEvaluatorTest.kt       # 15 tests (RTC clamp, FIFO maturation, group TZ, merge rules)
+│   └── dpc/DpcIdempotencyTest.kt           # 4 tests (Always-On VPN lockdown & allowLan idempotency)
+└── server/                                 # Go v2.1.0 Server-Authoritative Group Master (stdlib only)
+    ├── cmd/netlock/                        # `netlock serve` | `netlock ctl` | `netlock version`
+    ├── cmd/schemagen/                      # Zero-dep schema generator + tests
+    └── internal/{model,policy,store,auth,api,cli}/
+        ├── model/schema_gen.go             # GENERATED by schemagen — DO NOT EDIT
+        └── policy/conformance_test.go      # Shared spec/conformance/*.json runner
 ```
 
 ---
@@ -69,9 +79,9 @@ netlock/
 ```mermaid
 flowchart TD
     UI["Compose UI / NetLockViewModel"] --> DC["DelayClassifier"]
-    Sync["SyncWorker / SyncManager"] --> SME["SyncMergeEngine"]
-    DC --> Repo["PolicyRepository (Device Protected JSON)"]
-    SME --> Repo
+    Sync["SyncWorker / SyncManager"] --> GSE["GroupSyncEngine"]
+    DC --> Repo["PolicyRepository (Device Protected JSON + .bak)"]
+    GSE --> Repo
     Rec["ReconcileReceiver / WatchdogWorker"] --> PE["PolicyEnforcer.reconcile()"]
     Repo --> PE
     PE --> Eval["PolicyEvaluator.evaluate(policy, ClockSnapshot)"]
@@ -81,97 +91,90 @@ flowchart TD
     Eval --> Alarm["AlarmManager (nextTransitionEpochMs)"]
 ```
 
-All state changes converge on `PolicyEnforcer.reconcile(context)`, which holds an in-process `reconcileLock` so UI actions, exact alarms, boot broadcasts, WorkManager watchdogs, and sync merges never race when updating `DevicePolicyManager` or `BlackholeVpnService`.
+All mutations use atomic `PolicyRepository.update { ... }` and converge on `PolicyEnforcer.reconcile(context)` under `reconcileLock` so UI actions, exact alarms, boot broadcasts, watchdogs, and sync pulls never clobber concurrent writes.
 
 ---
 
 ## 3. Core Subsystems
 
-### A. Persistence & Schema Compatibility (`PolicyRepository`, `PolicyModels`)
-- `PolicyRepository` uses `context.createDeviceProtectedStorageContext()` and writes `netlock_policy.json` atomically via `.tmp` write + `renameTo()` (with `copyTo()` fallback). Using Device Protected Storage ensures `ReconcileReceiver` (`LOCKED_BOOT_COMPLETED`) and `BlackholeVpnService` (`directBootAware="true"`) can enforce an active Kill Switch or morning blackout immediately after reboot before the user unlocks the lock screen.
-- `Json` is configured with `ignoreUnknownKeys = true` and `encodeDefaults = true`. `PolicyRepository.migrateLegacyJson()` upgrades persisted `v1.0.0` keys (`startMinuteOfDay`, `privateDns`, `allowedInternetPackages`, `loosen_private_dns`, etc.) cleanly to the unified schema (`Schedule`, `Hardening`, `DnsConfig`, `PendingChange`, `PendingAction`), and all new fields have explicit defaults.
-- `PendingAction` is a `@Serializable sealed interface` with explicit `@SerialName` tags (`decrease_delay`, `delete_schedule`, `disable_schedule`, `loosen_schedule`, `loosen_hardening`, `loosen_dns`, `loosen_allowed_apps`, `loosen_policy_scope`, `release_device_owner`). Keep these names aligned 1:1 with the Go server (`server/internal/model/policy.go`) across APK upgrades and sync payloads.
+### A. Persistence, Generated Schema & Compatibility (`PolicyRepository`, `GeneratedSchema.kt`, `schema_gen.go`)
+- `PolicyRepository` uses `createDeviceProtectedStorageContext()` for Direct Boot enforcement (`LOCKED_BOOT_COMPLETED`). Writes go through `writeFileFsynced()` (`FileOutputStream` + `flush()` + `fd.sync()`), snapshot the previous valid primary to `netlock_policy.json.bak` (fsynced), and atomically replace `netlock_policy.json`. Corrupt or blank primary files recover from `.bak` rather than wiping state.
+- Shared constants (`MAX_DELAY_MINUTES`, `DEFAULT_SCHEDULE_EXPIRY_DAYS`, `MAX_SCHEDULE_EXPIRY_DAYS`, `DAY_MS`, etc.), enums (`DnsMode`, `PendingStatus`), and 1:1 structs (`Hardening`, `DnsConfig`, `Schedule`, `GroupPolicy`, `HealthResponse`, `DeviceHeartbeatResponse`) are generated from [spec/schema.json](../spec/schema.json) by [server/cmd/schemagen/main.go](../server/cmd/schemagen/main.go).
+- `PendingAction` uses explicit `@SerialName` tags matching Go `PendingActionType` (`decrease_delay`, `delete_schedule`, `disable_schedule`, `loosen_schedule`, `loosen_hardening`, `loosen_dns`, `loosen_allowed_apps`, `loosen_lan`, `release_device_owner`). `ServerPendingItem` intentionally omits `action` so `ignoreUnknownKeys = true` safely ignores server-only actions such as `loosen_device_group`.
+- `PolicyRepository.migrateLegacyJson()` rewrites pre-`v1.1` keys (`startMinuteOfDay`, `privateDns`, `allowedInternetPackages`, `loosen_private_dns`, etc.) cleanly on load.
 
 ### B. Pure Domain Engine (`PolicyEvaluator`, `DelayClassifier`)
-All time-dependent and policy-classification logic lives in `domain/` with zero Android imports (`ClockSnapshot` supplies `epochMs`, `elapsedMs`, `bootCount`, and `zoneId`):
-- **Monotonic Tamper-Resistant Remaining Time**:
-  - Within the same boot (`clock.bootCount == createdBootCount`), `PolicyEvaluator.remainingMs()` returns `max(targetEpochMs - clock.epochMs, durationMs - (clock.elapsedMs - createdAtElapsedMs)).coerceAtLeast(0L)`. Moving the system clock forward cannot expire a timer early.
-  - Across reboots (`clock.bootCount != createdBootCount`), `PolicyEvaluator.evaluate()` re-anchors `startedAtElapsedMs` / `createdAtElapsedMs = clock.elapsedMs`, `durationMs = remainingWallMs`, and `bootCount = clock.bootCount` so monotonic protection resumes after reboot.
-- **Schedule Windows**:
-  - `start == end`: 24-hour blackout on `daysOfWeek`.
-  - `start < end`: same-day `[start, end)` on `daysOfWeek`.
-  - `start > end`: overnight window from `today >= start` or `yesterday < end`.
-- **Weekly Superset Check**: `DelayClassifier.isScheduleStrictSuperset(old, updated)` checks all `10,080` minutes (`7 * 1440`) of the week, plus `blockAllInternet`, `blockedPackages` superset, and `ALL_DEVICES -> LOCAL` scope downgrades. Any reduction in coverage is classified as loosening.
-- **Next Transition Calculation**: `PolicyEvaluator.computeNextTransitionEpochMs()` computes the minimum upcoming timestamp across the active Kill Switch, all pending changes, and all enabled schedule boundaries in `[-1..+8]` days so `AlarmManager` wakes up precisely when protection starts or ends.
+- **Monotonic & RTC-Safe Remaining Time**: `PolicyEvaluator.remainingMs()` clamps `wallRem` to `0..durationMs` (preventing cold-boot RTC resets from inflating timers) and returns `max(wallRem, monoRem)` within the same boot. Across reboots, baselines re-anchor to `clock.elapsedMs` and `clock.bootCount`.
+- **Local Schedule Expiry & Strict Serial FIFO**: `evaluate()` auto-disables expired local schedules first, then matures **only index `0`** (`ACTIVE`). When index `0` matures, index `1` starts fresh from `clock.epochMs` using the then-current `effectiveDelayMinutes()` (never backdated across downtime).
+- **Active-Schedule Lock-In**: `activeWindowEnd()` mirrors Go's `ActiveWindowEnd` (same-day, overnight, multi-day 24h, `expiresAtMs` clamp, continuous `24/7` returning unbounded `null`). Disabling, deleting, or loosening an active bounded schedule queues behind `max(normalDelayEnd, currentActiveWindowEnd)` even when `effectiveDelayMinutes() == 0`.
+- **Effective Policy (`effective(group, local)`)**:
+  - `delayMinutes`: `max(local, group)`
+  - `schedules`: union (local evaluated in device TZ, group in `group.timezone`)
+  - `hardening`: bitwise OR per flag
+  - `dns`: stricter mode (`OFF < SYSTEM_DEFAULT < LOCKED_HOST`; tie-break `LOCKED_HOST` → group if non-blank)
+  - `allowLan`: `local || group`
+  - `allowedPackages`: union `local + group` (overridden to `emptySet()` whenever an active Kill Switch or schedule has `allowEssentialApps == false`)
+- **Mixed Edits & Dedup**: `DelayClassifier` splits mixed hardening and allowed-app edits (tightenings apply immediately; loosenings queue), updates pending entries in place by `dedupKey` without resetting active countdowns, and auto-cancels obsolete pending loosenings when a matching tightening applies.
 
 ### C. Device Owner DPC (`DpcController`, `ProtectedPackages`)
-Key Android 10–15 (`minSdk 29`, `compileSdk 35`) API constraints implemented in `DpcController`:
-- **Private DNS**: `DevicePolicyManager.setGlobalPrivateDnsModeOff` is **not** in the public Android 35 SDK (`android.jar`). `DpcController` uses:
-  - `dpm.setGlobalPrivateDnsModeOpportunistic(admin)` for `SYSTEM_DEFAULT` and release cleanup,
-  - `dpm.setGlobalPrivateDnsModeSpecifiedHost(admin, host)` for `LOCKED_HOST`,
-  - `@Suppress("DEPRECATION") dpm.setGlobalSetting(admin, "private_dns_mode", "off")` for `OFF` / blackout mode, backed by `UserManager.DISALLOW_CONFIG_PRIVATE_DNS` + Always-On Lockdown VPN.
-- **Always-On Blackhole VPN**: When `eval.blockAllInternet == true`, `DpcController` calls `dpm.setAlwaysOnVpnPackage(admin, packageName, true, emptySet())` (API 29+ 4-arg lockdown overload), which grants VPN consent silently and enforces lockdown without a system consent prompt. When `false`, it calls `dpm.setAlwaysOnVpnPackage(admin, null, false)`.
-- **App Suspension**: Uses the 3-argument DPC API `dpm.setPackagesSuspended(admin, packages, suspended)` (returning the array of packages that failed to suspend). `ProtectedPackages` excludes NetLock itself, `com.android.settings`, `com.android.systemui`, telephony/emergency packages, Play Services/Play Store, and dynamically resolved default launcher, dialer, SMS app, and enabled IMEs (via `PackageManager.resolveActivity` with API 33 `ResolveInfoFlags`, `Telephony.Sms.getDefaultSmsPackage`, and `InputMethodManager.enabledInputMethodList`—avoiding `RoleManager.getRoleHolders` which requires `MANAGE_ROLE_HOLDERS`).
-- **Auto Time**: Uses `setAutoTimeEnabled` / `setAutoTimeZoneEnabled` on API 30+ and `@Suppress("DEPRECATION") setAutoTimeRequired` on API 29.
-- **Clean Release**: `releaseDeviceOwnerCleanly()` unsuspends tracked packages, clears Always-On VPN, resets Private DNS to opportunistic, clears every managed `UserManager` restriction, calls `setUninstallBlocked(admin, pkg, false)`, and calls `clearDeviceOwnerApp(pkg)`.
+- **Idempotency**: `applyInternetBlock()` checks `getAlwaysOnVpnPackage`, `isAlwaysOnVpnLockdownEnabled`, and `getAlwaysOnVpnLockdownWhitelist` via `shouldUpdateAlwaysOnVpn()` and only clears Always-On VPN when NetLock itself owns it. `applyPrivateDnsPolicy()` checks `getGlobalPrivateDnsMode` / `getGlobalPrivateDnsHost` before writing.
+- **LAN Bypass Contract**: When `allowLan == true`, `DpcController` calls the 3-arg `dpm.setAlwaysOnVpnPackage(admin, packageName, false)` because Android throws `IllegalArgumentException` if a non-empty lockdown whitelist is passed with `lockdownEnabled = false`.
+- **Private DNS**: Uses `setGlobalPrivateDnsModeOpportunistic`, `setGlobalPrivateDnsModeSpecifiedHost`, and `@Suppress("DEPRECATION") setGlobalSetting(admin, "private_dns_mode", "off")` (since `setGlobalPrivateDnsModeOff` is absent from public SDK 35).
+- **`suspendNonEssential`**: `ProtectedPackages.getNonEssentialSuspendablePackages(context, exemptPackages)` collects launchable/user apps excluding protected system/dialer/launcher/IME/Play Services/Tailscale/NetLock packages and `eval.effectiveEssentialPackages`.
+- **Clean Release**: `releaseDeviceOwnerCleanly()` unsuspends tracked packages, clears Always-On VPN, resets Private DNS to opportunistic, clears all `MANAGED_RESTRICTIONS`, unblocks uninstall, and calls `clearDeviceOwnerApp`.
 
 ### D. Blackhole VPN (`BlackholeVpnService`)
-- `BlackholeVpnService` calls `enterForeground()` immediately at the top of `onStartCommand()` (before checking `eval.blockAllInternet`) so `ContextCompat.startForegroundService()` never triggers `ForegroundServiceDidNotStartInTimeException` on Android 12+ if a timer expired right before startup.
-- Uses `ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED` on API 34+.
-- Establishes a blocking TUN interface (`10.255.255.1/32`, `fd00:dead:beef::1/128`, routes `0.0.0.0/0` & `::/0`, sinkhole DNS `10.255.255.2` & `fd00:dead:beef::2`) and drains packets on a daemon `Thread` (`32 KB` buffer).
+- Uses RFC 2544 (`198.18.0.1/32`, DNS `198.18.0.2`) and RFC 3849 (`2001:db8::1/128`, DNS `2001:db8::2`) so TUN addresses never collide with RFC 1918 / `fc00::/7` LAN subnets.
+- Establishes the new TUN before closing the old one (seamless handover) and reads packets via `ParcelFileDescriptor.AutoCloseInputStream(established)` to avoid `fdsan` `SIGABRT`.
+- When `allowLan && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU`, excludes `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`, `224.0.0.0/4`, `255.255.255.255/32`, `fc00::/7`, `fe80::/10`, and `ff00::/8` via `builder.excludeRoute(IpPrefix(...))`.
 
-### E. Tailscale Sync Protocol & Security (`SyncMergeEngine`, `TailscaleSyncClient`, `sync-server/` → `server/`)
-> **Upcoming Go Server Migration:** See [SERVER_DESIGN.md](SERVER_DESIGN.md) for the v2 Server-Authoritative Group Master (`netlock/server/`) currently in implementation. Until Android `v1.1` cuts over to `/v2/device/*`, the existing Python sync server below remains live for `v1.0.0`.
-- **Manifest & Transport**: `AndroidManifest.xml` grants `INTERNET` and `ACCESS_NETWORK_STATE` and points to `res/xml/network_security_config.xml` (`cleartextTrafficPermitted="true"`), allowing direct HTTP over WireGuard-encrypted Tailscale CGNAT IPs (`100.x.y.z`) as well as HTTPS.
-- **Current Legacy Server Endpoints** (`sync-server/netlock_sync_server.py`):
-  - `GET /health` → `{"ok": true, "serverTimeMs": ..., "revision": ...}` (v1.0.0 Python server uses `"serverTimeEpochMs"`)
-  - `GET /v1/sync` → returns current `SyncedPolicyBundle`
-  - `POST /v1/sync` → accepts `SyncPushPayload`, merges under a `threading.Lock()`, persists atomically to `data/sync_state.json`, returns merged `SyncedPolicyBundle`.
-  - Auth: Defaults to `--auth-mode tailnet` (trusts loopback and Tailscale IPv4 `100.64.0.0/10` / IPv6 `fd7a:115c:a1e0::/48` peers automatically without a token); `--auth-mode token` enforces `Authorization: Bearer <token>` via `hmac.compare_digest`.
-- **Untrusted-Server Anti-Bypass Rule**: `SyncMergeEngine.mergeRemote()` never accepts a remote loosening change or remote `SyncedPendingIntent` immediately (unless local `delayMinutes == 0`), and never uses remote timestamps to fast-forward a pending countdown. Every remote loosening item starts a full local `delayMinutes` timer anchored to the local `ClockSnapshot`.
+### E. Pull-Only `/v2/device/*` Sync (`GroupSyncEngine`, `TailscaleSyncClient`, `SyncManager`)
+- **Endpoints**: `GET /health`, `POST /v2/device/heartbeat`, `GET /v2/device/policy?deviceId=...&deviceName=...&appVersion=...`.
+- **Heartbeat-First Optimization**: When a `groupSnapshot` already exists, `SyncManager` posts a heartbeat first and only pulls `/v2/device/policy` when `GroupSyncEngine.needsPolicyPull()` returns `true` (`groupId` changed, `groupRevision` changed, or `pendingQueue` is non-empty). Tracking the `(groupId, groupRevision)` pair prevents rollback bugs when switching from a high-revision group to a fresh lower-revision group.
+- **Single 1× Delay**: Pulled group snapshots replace `groupSnapshot` directly without creating duplicate local pending items.
 
 ---
 
 ## 4. Build, Test, and Debug Workflow
 
-### Build APK & Run Android JVM Tests
-```bash
-./gradlew assembleDebug assembleRelease testDebugUnitTest --no-daemon
-```
-- Debug APK (`testOnly="true"`, `1m` default/min delay): `app/build/outputs/apk/debug/app-debug.apk`
-- Release APK (`testOnly="false"`, `60m` default / `15m` min delay, R8 minified): `app/build/outputs/apk/release/app-release.apk` (or `app-release-unsigned.apk` when `keystore.properties` is absent).
-- To produce a signed release APK, create a gitignored `keystore.properties` in the project root with `storeFile`, `storePassword`, `keyAlias`, and `keyPassword`.
-- Test suites (`testDebugUnitTest`): `PolicyEvaluatorTest` (8 tests), `DelayClassifierTest` (8 tests), `SyncMergeEngineTest` (4 tests).
+Use the unified root bash script [dev.sh](../dev.sh):
 
-### Run Sync Server Tests & Local Server
-```bash
-python3 -m unittest discover -s sync-server -v
-python3 sync-server/netlock_sync_server.py
+```sh
+./dev.sh gen                    # Regenerate schema_gen.go + GeneratedSchema.kt from spec/schema.json
+./dev.sh test                   # schemagen --check + Go gofmt/vet/race tests + Android unit tests
+./dev.sh build                  # Check schema, build ~/.local/bin/netlock + signed app-release.apk
+./dev.sh deploy-server          # Build ~/.local/bin/netlock, restart netlock-sync.service, curl /health
+./dev.sh deploy-phone [serial]  # adb [-s serial] install -r app/build/outputs/apk/release/app-release.apk
+./dev.sh status                 # systemctl --user is-active + netlock ctl status
 ```
-For the Go `netlock/server/` suite (implemented & verified `v2.1.0` per [SERVER_DESIGN.md](SERVER_DESIGN.md)):
-```bash
-cd server && go vet ./... && go test -count=1 -race -v ./...
-```
+
+- Release APK (`testOnly="false"`, `60m` default / `15m` min delay, R8 minified, signed via gitignored `keystore.properties`): `app/build/outputs/apk/release/app-release.apk`.
+- Debug APK (`testOnly="true"`, `1m` default/min delay — **do not install on real phones**): `app/build/outputs/apk/debug/app-debug.apk`.
+- Android JVM suites (`49` tests): `PolicyRepositoryTest` (6), `ConformanceTest` (4), `DelayClassifierTest` (17), `GroupSyncEngineTest` (3), `PolicyEvaluatorTest` (15), `DpcIdempotencyTest` (4).
+- Go test packages (`6` packages, run with `-race`): `cmd/schemagen`, `internal/api`, `internal/auth`, `internal/cli`, `internal/policy` (includes `conformance_test.go`), `internal/store`.
 
 ### Useful ADB Diagnostics
-```powershell
+```sh
+adb devices
 adb logcat -d -s DevicePolicyManager:* PolicyEnforcer:* DpcController:* BlackholeVpnService:*
 adb shell dumpsys device_policy
 adb shell pm list users
-adb shell dumpsys account | Select-String "Accounts:"
+adb shell dumpsys account | grep "Accounts:"
 ```
-> **Signing Note**: Always keep the same debug/release signing keystore when upgrading an already-provisioned Device Owner phone with `adb install -r`; changing the signing certificate will fail signature verification on install.
+
+> **Signing Note**: Always keep the same release signing keystore when upgrading a provisioned Device Owner phone with `adb install -r`; changing certificates fails signature verification.
 
 ---
 
 ## 5. Extending NetLock Safely
 
-1. **Adding a new `PendingAction`**:
-   - Add a `@Serializable @SerialName("...")` subclass in [PolicyModels.kt](../app/src/main/java/com/netlock/app/model/PolicyModels.kt) and matching `PendingActionType` / fields in [policy.go](../server/internal/model/policy.go).
-   - Handle maturation in `PolicyEvaluator.applyMaturedAction()`.
-   - Add classification logic in `DelayClassifier`.
-   - Add sync handling (or explicit exclusion) in `SyncMergeEngine` (`buildPushPayload`, `intentAppliesLocally`, `dedupKeyForAction`).
-2. **Adding a new `UserManager` restriction**:
-   - Add the boolean field (with a default!) to `Hardening`.
-   - Enforce it in `DpcController.applyHardening()` **and** append the constant to `DpcController.MANAGED_RESTRICTIONS` so `releaseDeviceOwnerCleanly()` always clears it.
-   - Update the loosening check in `DelayClassifier.requestHardeningChange()` and tightening merge in `SyncMergeEngine.mergeTightenedHardening()`.
+1. **Adding or changing a shared wire field/constant/enum**:
+   - Edit [spec/schema.json](../spec/schema.json) and run `./dev.sh gen` (never hand-edit `schema_gen.go` or `GeneratedSchema.kt`).
+   - Add matching test cases to `spec/conformance/*.json` so both Go and Kotlin runners stay locked in sync.
+   - Run `./dev.sh test` (checks `--check`, Go race tests, and Android unit tests together).
+2. **Adding a new `PendingAction`**:
+   - Add a `@Serializable @SerialName("...")` subclass in [PolicyModels.kt](../app/src/main/java/com/netlock/app/model/PolicyModels.kt) and matching `PendingActionType` / field in [policy.go](../server/internal/model/policy.go).
+   - Handle maturation in `PolicyEvaluator.applyMaturedAction()` and classification in `DelayClassifier` (plus Go `internal/policy/`).
+3. **Adding a new `UserManager` restriction**:
+   - Add the boolean field (with default!) to `Hardening` in `spec/schema.json` and run `./dev.sh gen`.
+   - Enforce it in `DpcController.applyHardening()`, append it to `DpcController.MANAGED_RESTRICTIONS`, and update `PolicyEvaluator.mergeStricterHardening()` + `DelayClassifier.requestHardeningChange()`.

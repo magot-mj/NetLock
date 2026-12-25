@@ -4,7 +4,7 @@
 **Status:** Implemented & Verified (v2.1.0 — ready for Android v1.1 cutover)  
 **Language & Stack:** Go (standard library only — zero third-party dependencies)  
 **Binary:** Single compiled binary `netlock` (`netlock serve` + `netlock ctl`)  
-**Code Location:** `netlock/server/` (replaces `sync-server/` once verified)  
+**Code Location:** `netlock/server/` (legacy Python `sync-server/` removed)  
 **Runtime Data Dir:** `~/.local/share/netlock` (`0700`)
 
 > **Future Kotlin + Ktor Migration Note:** All JSON field names (`camelCase`), `Id` word casing, and `PendingAction` `"type"` discriminator tags share strict 1:1 parity across Go structs, JSON payloads, and Kotlin `kotlinx.serialization` ([PolicyModels.kt](../app/src/main/java/com/netlock/app/model/PolicyModels.kt)) so a future Ktor `:server` sharing a `:shared` Kotlin module can load `~/.local/share/netlock/state.json` and serve `/v2/*` as a drop-in replacement without Android client changes.
@@ -176,7 +176,7 @@ All policy classification and evaluation functions are pure (zero I/O) with an e
 
 ## 6. Network Listeners, Auth & API Endpoints
 
-> **Legacy `/v1/sync` Dropped (Option A, 2026-12-17):** The Go server implements `/health` and `/v2/*` cleanly without a legacy `/v1/sync` bridge. The existing Python `sync-server/` remains untouched until both the Go server and Android `v1.1` cut over together.
+> **Legacy `/v1/sync` Dropped (Option A, 2026-12-17):** The Go server implements `/health` and `/v2/*` cleanly without a legacy `/v1/sync` bridge. The legacy Python `sync-server/` directory has been removed.
 
 ### Dual-Listener Binding
 `netlock serve` binds two HTTP sockets in the same Go process (LAN interfaces are never bound):
@@ -250,7 +250,7 @@ Defaults to `http://127.0.0.1:8765` on Fedora; accepts global `--server` (`NETLO
 | --- | --- | --- |
 | Authority model | Server-Authoritative Group Master (Option 2) | Phones read-only for group rules; own `LOCAL` + Kill Switch |
 | Server language & deps | Go, zero external deps (stdlib only) | Single binary (`serve` + `ctl`); Kotlin+Ktor migration path kept open |
-| Repo location | `netlock/server/` inside monorepo | Replaces `sync-server/` after cutover verification |
+| Repo location | `netlock/server/` inside monorepo | Legacy Python `sync-server/` removed |
 | Storage backend | `Store` HAL + Atomic JSON (`state.json`) + `audit.jsonl` | `fsync` + atomic rename; zero deps; clean SQLite seam later |
 | Data directory | `~/.local/share/netlock` (`0700` / `0600`) | Separate from Git repo; starts fresh without migrating legacy `sync_state.json` |
 | Network listeners | Dual listener (`127.0.0.1:8765` + `100.106.217.111:8765`) | LAN never bound; non-Tailnet rejected `403` |
@@ -259,7 +259,7 @@ Defaults to `http://127.0.0.1:8765` on Fedora; accepts global `--server` (`NETLO
 | Group isolation | `default` + strictly isolated custom groups (`--clone-from` supported) | Unregistered devices auto-land in `default`; non-empty custom groups cannot be deleted |
 | Device model & casing | `Device{Id, Name}` + `Id` word casing | Applied across Go & Kotlin |
 | Unified Go/JSON/Kotlin schema | 1:1 field & JSON key parity | `Schedule`, `Hardening`, `DnsConfig`, `PendingAction`, `allowLan`, `allowedPackages`, `dns`, `*Ms`, `startMin`/`endMin`, `timestampMs`; `PolicyRepository.migrateLegacyJson()` handles `v1.0.0` device upgrades |
-| Legacy `/v1/sync` & migration | Dropped | Go server exposes clean `/health` + `/v2/*` and starts fresh without `sync_state.json` import; Python `sync-server/` stays running until `v1.1` cutover |
+| Legacy `/v1/sync` & migration | Dropped | Go server exposes clean `/health` + `/v2/*` and starts fresh without `sync_state.json` import; legacy Python `sync-server/` removed |
 | Hard caps & schedule expiry (`v2.1.0`) | `delayMinutes` max `1440` (24h); `expiresAtMs` `1..90` days | Default schedule expiry `30d`; auto-disables on expiry, 1-step reactivate refreshes to `+30d` |
 | Opt-in app suspension (`v2.1.0`) | `Schedule.suspendNonEssential` (`default false`) | `false -> true` immediate; `true -> false` delay-gated |
 | Essential app dependencies & `NotificationListener` | Dropped | Keeping `com.google.android.gms` blackholed eliminates shared-GMS FCM push leaks with zero extra schema/services; Blind Focus deferred to Optional Extras |
