@@ -17,6 +17,7 @@ import com.netlock.app.model.NetLockPolicy
 import com.netlock.app.model.PendingAction
 import com.netlock.app.model.PendingStatus
 import com.netlock.app.model.Schedule
+import com.netlock.app.model.SuspendMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -504,5 +505,84 @@ class DelayClassifierTest {
         assertTrue(gated is MutationOutcome.QueuedWithDelay)
         assertEquals(clock.epochMs + 90 * 60_000L, (gated as MutationOutcome.QueuedWithDelay).change.effectiveAtMs)
         assertNotNull((gated).change.effectiveAtMs)
+    }
+
+    @Test
+    fun `suspend policy change tightens immediately, loosens with delay, and splits mixed custom edits`() {
+        val customBase = NetLockPolicy(
+            delayMinutes = 60,
+            suspendMode = SuspendMode.CUSTOM,
+            suspendedPackages = setOf("com.a", "com.b")
+        )
+
+        // Mixed custom edit: adding com.c applies NOW, removing com.b queues behind delay
+        val mixed = DelayClassifier.requestSuspendPolicyChange(
+            customBase,
+            SuspendMode.CUSTOM,
+            setOf("com.a", "com.c"),
+            clock
+        ) as MutationOutcome.QueuedWithDelay
+        assertEquals(setOf("com.a", "com.b", "com.c"), mixed.policy.suspendedPackages)
+        assertEquals("Suspend", mixed.change.summary)
+        assertEquals(1, mixed.policy.pendingChanges.size)
+
+        // Escalating CUSTOM -> NON_ESSENTIAL -> ALL applies immediately and supersedes pending item
+        val nonEss = DelayClassifier.requestSuspendPolicyChange(
+            mixed.policy,
+            SuspendMode.NON_ESSENTIAL,
+            setOf("com.a", "com.c"),
+            clock
+        ) as MutationOutcome.AppliedImmediately
+        assertEquals(SuspendMode.NON_ESSENTIAL, nonEss.policy.suspendMode)
+        assertTrue(nonEss.policy.pendingChanges.isEmpty())
+
+        val all = DelayClassifier.requestSuspendPolicyChange(
+            nonEss.policy,
+            SuspendMode.ALL,
+            setOf("com.a", "com.c"),
+            clock
+        ) as MutationOutcome.AppliedImmediately
+        assertEquals(SuspendMode.ALL, all.policy.suspendMode)
+
+        // Loosening ALL -> CUSTOM queues behind delay
+        val loosen = DelayClassifier.requestSuspendPolicyChange(
+            all.policy,
+            SuspendMode.CUSTOM,
+            setOf("com.a"),
+            clock
+        ) as MutationOutcome.QueuedWithDelay
+        assertEquals(SuspendMode.ALL, loosen.policy.suspendMode)
+        assertEquals("Suspend", loosen.change.summary)
+        assertTrue(loosen.change.action is PendingAction.LoosenSuspendPolicy)
+    }
+
+    @Test
+    fun `lock-in dominated schedule disable becomes LOCKED_IN without blocking FIFO while delay dominated stays ACTIVE`() {
+        val work = Schedule(
+            id = "work",
+            name = "Work",
+            enabled = true,
+            daysOfWeek = setOf(1),
+            startMin = 9 * 60,
+            endMin = 17 * 60,
+            expiresAtMs = clock.epochMs + 30 * DAY_MS
+        )
+        val policy = NetLockPolicy(delayMinutes = 60, schedules = listOf(work))
+
+        // At 10:00 (7h left vs 60m delay): LOCKED_IN, does NOT block subsequent LAN change.
+        val dis = DelayClassifier.requestToggleSchedule(policy, "work", false, clock) as MutationOutcome.QueuedWithDelay
+        assertEquals(PendingStatus.LOCKED_IN, dis.change.status)
+        val lan = DelayClassifier.requestAllowLanChange(dis.policy, true, clock) as MutationOutcome.QueuedWithDelay
+        assertEquals(PendingStatus.ACTIVE, lan.change.status)
+        assertEquals(clock.epochMs + 60 * 60_000L, lan.change.effectiveAtMs)
+
+        // At 16:30 (30m left vs 60m delay): delay-dominated, enters serial FIFO as ACTIVE.
+        val lateClock = clock.copy(
+            epochMs = ZonedDateTime.of(2026, 12, 14, 16, 30, 0, 0, utc).toInstant().toEpochMilli(),
+            elapsedMs = clock.elapsedMs + 390 * 60_000L
+        )
+        val lateDis = DelayClassifier.requestToggleSchedule(policy, "work", false, lateClock) as MutationOutcome.QueuedWithDelay
+        assertEquals(PendingStatus.ACTIVE, lateDis.change.status)
+        assertEquals(lateClock.epochMs + 60 * 60_000L, lateDis.change.effectiveAtMs)
     }
 }

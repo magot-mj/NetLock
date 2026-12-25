@@ -1,12 +1,13 @@
 package com.netlock.app.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -20,7 +21,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -29,11 +31,8 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.ElevatedCard
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -41,6 +40,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -52,10 +52,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
 import com.netlock.app.domain.DelayClassifier
@@ -69,7 +71,12 @@ import com.netlock.app.model.PendingAction
 import com.netlock.app.model.Schedule
 import com.netlock.app.ui.InstalledAppItem
 import com.netlock.app.ui.NetLockUiState
+import com.netlock.app.ui.components.MinimalCard
+import com.netlock.app.ui.components.PresetRowWithCustom
+import com.netlock.app.ui.components.TogglePill
+import java.time.Instant
 import java.time.ZoneId
+import java.time.ZonedDateTime
 import java.util.UUID
 
 private val DAY_LABELS = listOf(
@@ -92,6 +99,8 @@ private val DAY_SHORT_NAMES = mapOf(
     7 to "Sun"
 )
 
+private enum class TimeEditTarget { NONE, START, END }
+
 @Composable
 fun SchedulesScreen(
     uiState: NetLockUiState,
@@ -113,16 +122,13 @@ fun SchedulesScreen(
 
     Box(modifier = modifier.fillMaxSize()) {
         if (uiState.policy.schedules.isEmpty() && groupSchedules.isEmpty()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(32.dp),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = "No schedules",
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
@@ -130,10 +136,10 @@ fun SchedulesScreen(
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    .padding(horizontal = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                item { Spacer(Modifier.height(4.dp)) }
+                item { Spacer(Modifier.height(6.dp)) }
 
                 if (groupSchedules.isNotEmpty() && groupSnapshot != null) {
                     items(groupSchedules, key = { "group:${it.id}" }) { schedule ->
@@ -162,7 +168,7 @@ fun SchedulesScreen(
                         onDelete = { onDeleteSchedule(schedule.id) }
                     )
                 }
-                item { Spacer(Modifier.height(80.dp)) }
+                item { Spacer(Modifier.height(76.dp)) }
             }
         }
 
@@ -170,7 +176,7 @@ fun SchedulesScreen(
             onClick = {
                 editingSchedule = Schedule(
                     id = UUID.randomUUID().toString(),
-                    name = "Bedtime Lock",
+                    name = "",
                     enabled = true,
                     daysOfWeek = setOf(1, 2, 3, 4, 5, 6, 7),
                     startMin = 22 * 60 + 30,
@@ -182,11 +188,15 @@ fun SchedulesScreen(
                 )
                 editingIsNew = true
             },
+            shape = RoundedCornerShape(16.dp),
+            containerColor = MaterialTheme.colorScheme.primaryContainer,
+            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(16.dp)
+                .size(48.dp)
         ) {
-            Icon(Icons.Rounded.Add, contentDescription = "Add schedule")
+            Icon(Icons.Rounded.Add, contentDescription = "Add")
         }
     }
 
@@ -198,7 +208,6 @@ fun SchedulesScreen(
             original = original,
             policy = uiState.policy,
             nowMs = nowMs,
-            installedApps = uiState.installedApps,
             onDismiss = { editingSchedule = null },
             onSave = { saved ->
                 editingSchedule = null
@@ -216,58 +225,50 @@ private fun GroupScheduleCard(
     nowMs: Long
 ) {
     val isExpired = !schedule.enabled && schedule.expiresAtMs in 1..nowMs
-    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+    MinimalCard(verticalSpacing = 4.dp) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+            Text(
+                text = schedule.name,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f, fill = false)
+            )
+            Text(
+                text = groupName,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+            )
+            if (isActiveNow) {
                 Text(
-                    text = schedule.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = "[Group: $groupName]",
+                    text = "ACTIVE",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.error
                 )
-                if (isActiveNow) {
-                    Text(
-                        text = "ACTIVE",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                } else if (isExpired) {
-                    Text(
-                        text = "EXPIRED",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.outline
-                    )
-                } else if (!schedule.enabled) {
-                    Text(
-                        text = "OFF",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.outline
-                    )
-                }
+            } else if (isExpired) {
+                Text(
+                    text = "EXPIRED",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.outline
+                )
             }
-            Text(
-                text = formatWindow(schedule.startMin, schedule.endMin),
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.Medium
-            )
-            Text(
-                text = formatScheduleSummary(schedule, nowMs),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
         }
+        Text(
+            text = formatWindow(schedule.startMin, schedule.endMin),
+            style = MaterialTheme.typography.bodyMedium,
+            fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.Medium
+        )
+        Text(
+            text = formatScheduleSummary(schedule, nowMs),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
 
@@ -281,93 +282,96 @@ private fun ScheduleCard(
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
-    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+    MinimalCard(verticalSpacing = 4.dp) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = schedule.name,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        if (isActiveNow) {
-                            Text(
-                                text = "ACTIVE",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.error
-                            )
-                        } else if (isExpired) {
-                            Text(
-                                text = "EXPIRED",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.outline
-                            )
-                        }
-                    }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Text(
-                        text = formatWindow(schedule.startMin, schedule.endMin),
-                        style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = FontWeight.Medium
+                        text = schedule.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
                     )
+                    if (isActiveNow) {
+                        Text(
+                            text = "ACTIVE",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    } else if (isExpired) {
+                        Text(
+                            text = "EXPIRED",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.outline
+                        )
+                    }
                 }
-                Switch(
-                    checked = schedule.enabled,
-                    onCheckedChange = onToggle
+                Text(
+                    text = formatWindow(schedule.startMin, schedule.endMin),
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Medium
                 )
             }
+            Switch(
+                checked = schedule.enabled,
+                onCheckedChange = onToggle
+            )
+        }
 
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Text(
                 text = formatScheduleSummary(schedule, nowMs),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f)
             )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End
-            ) {
-                if (isExpired) {
-                    TextButton(onClick = { onToggle(true) }) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = null)
-                        Spacer(Modifier.width(4.dp))
-                        Text("Reactivate")
-                    }
+            if (isExpired) {
+                IconButton(onClick = { onToggle(true) }, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        Icons.Rounded.Refresh,
+                        contentDescription = "Reactivate",
+                        modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.primary
+                    )
                 }
-                TextButton(onClick = onEdit) {
-                    Icon(Icons.Rounded.Edit, contentDescription = null)
-                    Spacer(Modifier.width(4.dp))
-                    Text("Edit")
-                }
-                TextButton(onClick = onDelete) {
-                    Icon(Icons.Rounded.Delete, contentDescription = null)
-                    Spacer(Modifier.width(4.dp))
-                    Text("Delete")
-                }
+            }
+            IconButton(onClick = onEdit, modifier = Modifier.size(32.dp)) {
+                Icon(
+                    Icons.Rounded.Edit,
+                    contentDescription = "Edit",
+                    modifier = Modifier.size(18.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
+                Icon(
+                    Icons.Rounded.Delete,
+                    contentDescription = "Delete",
+                    modifier = Modifier.size(18.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ScheduleEditorDialog(
     initial: Schedule,
     original: Schedule?,
     policy: NetLockPolicy,
     nowMs: Long,
-    installedApps: List<InstalledAppItem>,
     onDismiss: () -> Unit,
     onSave: (Schedule) -> Unit
 ) {
@@ -384,17 +388,18 @@ private fun ScheduleEditorDialog(
     var days by remember { mutableStateOf(initial.daysOfWeek) }
     var startMin by remember { mutableIntStateOf(initial.startMin) }
     var endMin by remember { mutableIntStateOf(initial.endMin) }
+    var activeTimeTarget by remember { mutableStateOf(TimeEditTarget.NONE) }
     var blockAllInternet by remember { mutableStateOf(initial.blockAllInternet) }
     var allowEssentialApps by remember { mutableStateOf(initial.allowEssentialApps) }
     var suspendNonEssential by remember { mutableStateOf(initial.suspendNonEssential) }
-    var blockedPackages by remember { mutableStateOf(initial.blockedPackages) }
     var expiryDays by remember { mutableIntStateOf(initialExpiryDays) }
     var customExpiryText by remember { mutableStateOf("") }
     var expiryTouched by remember { mutableStateOf(original == null) }
-    var showAppPicker by remember { mutableStateOf(false) }
 
-    val selectedExpiryDays = customExpiryText.toIntOrNull() ?: expiryDays
-    val expiryValid = selectedExpiryDays in 1..MAX_SCHEDULE_EXPIRY_DAYS
+    val customExpiryParsed = customExpiryText.toIntOrNull()
+    val customExpiryValid = customExpiryText.isBlank() ||
+        (customExpiryParsed != null && customExpiryParsed in 1..MAX_SCHEDULE_EXPIRY_DAYS)
+    val selectedExpiryDays = customExpiryParsed ?: expiryDays
     val draftExpiresAtMs = if (expiryTouched || original == null) {
         nowMs + selectedExpiryDays.toLong() * DAY_MS
     } else {
@@ -409,7 +414,6 @@ private fun ScheduleEditorDialog(
         blockAllInternet = blockAllInternet,
         allowEssentialApps = allowEssentialApps,
         suspendNonEssential = suspendNonEssential,
-        blockedPackages = blockedPackages,
         expiresAtMs = draftExpiresAtMs
     )
 
@@ -418,18 +422,31 @@ private fun ScheduleEditorDialog(
         ClockSnapshot(nowMs, 0L, 0, ZoneId.systemDefault())
     }
     val isLoosening = original != null && !DelayClassifier.isScheduleStrictSuperset(original, draft)
-    val lockedIn = original != null &&
-        PolicyEvaluator.hasActiveLockIn(policy, PendingAction.LoosenSchedule(draft), clock)
+    val lockInEndMs = if (original != null) {
+        PolicyEvaluator.activeLockInEndMs(policy, PendingAction.LoosenSchedule(draft), clock)
+    } else {
+        0L
+    }
+    val lockedIn = lockInEndMs > nowMs
     val willQueue = isLoosening && (effectiveDelay > 0 || lockedIn)
+
+    val confirmLabel = when {
+        !willQueue -> "Save"
+        lockedIn && lockInEndMs > nowMs + effectiveDelay.toLong() * 60_000L -> {
+            val zdt = ZonedDateTime.ofInstant(Instant.ofEpochMilli(lockInEndMs), clock.zoneId)
+            "At %02d:%02d".format(zdt.hour, zdt.minute)
+        }
+        else -> "Queue · ${DelayClassifier.formatMinutes(effectiveDelay)}"
+    }
 
     val isValid = draft.name.isNotBlank() &&
         draft.daysOfWeek.isNotEmpty() &&
         (draft.blockAllInternet || draft.suspendNonEssential || draft.blockedPackages.isNotEmpty()) &&
-        (!expiryTouched || expiryValid)
+        (!expiryTouched || customExpiryValid && selectedExpiryDays in 1..MAX_SCHEDULE_EXPIRY_DAYS)
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (original == null) "New Schedule" else "Edit Schedule") },
+        shape = RoundedCornerShape(20.dp),
         text = {
             Column(
                 modifier = Modifier
@@ -442,130 +459,184 @@ private fun ScheduleEditorDialog(
                     onValueChange = { name = it },
                     label = { Text("Name") },
                     singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                Text("Days", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                // Guaranteed single-row circular day toggles
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     DAY_LABELS.forEach { (isoDay, shortLabel) ->
                         val selected = isoDay in days
-                        FilterChip(
-                            selected = selected,
-                            onClick = {
-                                days = if (selected) days - isoDay else days + isoDay
-                            },
-                            label = { Text(shortLabel) }
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (selected) MaterialTheme.colorScheme.primaryContainer
+                                    else Color.Transparent
+                                )
+                                .then(
+                                    if (!selected) {
+                                        Modifier.border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .clickable {
+                                    days = if (selected) days - isoDay else days + isoDay
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = shortLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        }
                     }
                 }
 
-                TimeStepperRow(
-                    label = "Start Time",
-                    minuteOfDay = startMin,
-                    onChange = { startMin = it }
-                )
+                // Compact tappable time pills (stepper reveals only when tapped)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    TimePill(
+                        text = formatMinute(startMin),
+                        selected = activeTimeTarget == TimeEditTarget.START,
+                        onClick = {
+                            activeTimeTarget = if (activeTimeTarget == TimeEditTarget.START) {
+                                TimeEditTarget.NONE
+                            } else {
+                                TimeEditTarget.START
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text("–", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    TimePill(
+                        text = formatMinute(endMin),
+                        selected = activeTimeTarget == TimeEditTarget.END,
+                        onClick = {
+                            activeTimeTarget = if (activeTimeTarget == TimeEditTarget.END) {
+                                TimeEditTarget.NONE
+                            } else {
+                                TimeEditTarget.END
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
 
-                TimeStepperRow(
-                    label = "End Time" + if (startMin > endMin) " (next day)" else if (startMin == endMin) " (24h)" else "",
-                    minuteOfDay = endMin,
-                    onChange = { endMin = it }
-                )
+                if (activeTimeTarget != TimeEditTarget.NONE) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        listOf(-60 to "-1h", -15 to "-15m", 15 to "+15m", 60 to "+1h").forEach { (delta, label) ->
+                            OutlinedButton(
+                                onClick = {
+                                    if (activeTimeTarget == TimeEditTarget.START) {
+                                        startMin = Math.floorMod(startMin + delta, 1440)
+                                    } else {
+                                        endMin = Math.floorMod(endMin + delta, 1440)
+                                    }
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                contentPadding = PaddingValues(horizontal = 2.dp, vertical = 0.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(32.dp)
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
+                }
 
-                HorizontalDivider()
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text("Block internet", fontWeight = FontWeight.SemiBold)
+                    Text(
+                        text = "Internet",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium
+                    )
                     Switch(
                         checked = blockAllInternet,
                         onCheckedChange = { blockAllInternet = it }
                     )
                 }
 
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    FilterChip(
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TogglePill(
+                        label = "Essential",
                         selected = allowEssentialApps,
-                        onClick = { allowEssentialApps = !allowEssentialApps },
                         enabled = blockAllInternet || suspendNonEssential,
-                        label = { Text("Allow essential") }
+                        onClick = { allowEssentialApps = !allowEssentialApps }
                     )
-                    FilterChip(
+                    TogglePill(
+                        label = "Suspend",
                         selected = suspendNonEssential,
-                        onClick = { suspendNonEssential = !suspendNonEssential },
-                        label = { Text("Suspend others") }
+                        onClick = { suspendNonEssential = !suspendNonEssential }
                     )
                 }
 
-                OutlinedButton(
-                    onClick = { showAppPicker = true },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Suspended apps (${blockedPackages.size})")
-                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
-                HorizontalDivider()
-
-                Text("Expires in (days)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    listOf(7, 30, 60, 90).forEach { d ->
-                        FilterChip(
-                            selected = customExpiryText.isBlank() && selectedExpiryDays == d,
-                            onClick = {
-                                expiryDays = d
-                                customExpiryText = ""
-                                expiryTouched = true
-                            },
-                            label = { Text("${d}d") }
-                        )
-                    }
-                }
-                OutlinedTextField(
-                    value = customExpiryText,
-                    onValueChange = { input ->
-                        customExpiryText = input.filter { it.isDigit() }.take(2)
+                Text(
+                    text = "Expires",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                PresetRowWithCustom(
+                    presets = listOf(7, 30, 60, 90),
+                    selectedPreset = selectedExpiryDays,
+                    customText = customExpiryText,
+                    onSelectPreset = {
+                        expiryDays = it
+                        customExpiryText = ""
                         expiryTouched = true
                     },
-                    label = { Text("Custom days (1–$MAX_SCHEDULE_EXPIRY_DAYS)") },
-                    singleLine = true,
-                    isError = customExpiryText.isNotBlank() && !expiryValid,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.fillMaxWidth()
+                    onCustomChange = {
+                        customExpiryText = it
+                        expiryTouched = true
+                    },
+                    unitSuffix = "d",
+                    maxDigits = 2,
+                    formatPreset = { "${it}d" },
+                    customValid = customExpiryValid
                 )
-
-                if (willQueue) {
-                    AssistChip(
-                        onClick = {},
-                        label = {
-                            Text(
-                                if (lockedIn) {
-                                    "Queued (active lock-in)"
-                                } else {
-                                    "Queued (${DelayClassifier.formatMinutes(effectiveDelay)} delay)"
-                                }
-                            )
-                        }
-                    )
-                }
             }
         },
         confirmButton = {
             Button(
                 onClick = { onSave(draft) },
-                enabled = isValid
+                enabled = isValid,
+                shape = RoundedCornerShape(10.dp)
             ) {
-                Text(if (willQueue) "Queue" else "Save")
+                Text(confirmLabel)
             }
         },
         dismissButton = {
@@ -574,88 +645,80 @@ private fun ScheduleEditorDialog(
             }
         }
     )
+}
 
-    if (showAppPicker) {
-        AppPickerDialog(
-            apps = installedApps,
-            selected = blockedPackages,
-            onDismiss = { showAppPicker = false },
-            onConfirm = {
-                blockedPackages = it
-                showAppPicker = false
-            }
-        )
+@Composable
+private fun TimePill(
+    text: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val shape = RoundedCornerShape(10.dp)
+    Surface(
+        modifier = modifier
+            .height(36.dp)
+            .clip(shape)
+            .clickable(onClick = onClick),
+        shape = shape,
+        color = if (selected) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        }
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodyMedium,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.SemiBold,
+                color = if (selected) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                }
+            )
+        }
     }
 }
 
 private fun formatScheduleSummary(schedule: Schedule, nowMs: Long): String {
-    val daysSummary = if (schedule.daysOfWeek.size == 7) {
-        "Every day"
-    } else {
-        schedule.daysOfWeek.sorted().mapNotNull { DAY_SHORT_NAMES[it] }.joinToString(", ")
+    val sortedDays = schedule.daysOfWeek.sorted()
+    val daysSummary = when (sortedDays) {
+        listOf(1, 2, 3, 4, 5, 6, 7) -> "Daily"
+        listOf(1, 2, 3, 4, 5) -> "Weekdays"
+        listOf(6, 7) -> "Weekends"
+        else -> sortedDays.mapNotNull { DAY_SHORT_NAMES[it] }.joinToString(" ")
     }
+
     val parts = buildList {
+        add(daysSummary)
         if (schedule.blockAllInternet) add("Internet")
-        if ((schedule.blockAllInternet || schedule.suspendNonEssential) && !schedule.allowEssentialApps) {
-            add("No essential")
+        if ((schedule.blockAllInternet || schedule.suspendNonEssential) && schedule.allowEssentialApps) {
+            add("Essential")
         }
-        if (schedule.suspendNonEssential) add("Suspend others")
-        if (schedule.blockedPackages.isNotEmpty()) add("${schedule.blockedPackages.size} apps")
-    }.joinToString(" + ")
-
-    val expirySuffix = when {
-        schedule.expiresAtMs <= 0L -> ""
-        schedule.expiresAtMs <= nowMs -> " • Expired"
-        else -> {
+        if (schedule.suspendNonEssential) add("Suspend")
+        if (schedule.blockedPackages.isNotEmpty()) {
+            val n = schedule.blockedPackages.size
+            add(if (n == 1) "1 app" else "$n apps")
+        }
+        if (schedule.expiresAtMs > nowMs) {
             val daysLeft = ((schedule.expiresAtMs - nowMs) + DAY_MS - 1) / DAY_MS
-            " • Exp ${daysLeft}d"
+            add("${daysLeft}d")
         }
     }
-    return "$daysSummary • $parts$expirySuffix"
-}
-
-@Composable
-private fun TimeStepperRow(
-    label: String,
-    minuteOfDay: Int,
-    onChange: (Int) -> Unit
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-            Text(formatMinute(minuteOfDay), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            listOf(-60 to "-1h", -15 to "-15m", 15 to "+15m", 60 to "+1h").forEach { (delta, text) ->
-                OutlinedButton(
-                    onClick = { onChange(Math.floorMod(minuteOfDay + delta, 1440)) },
-                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text(
-                        text = text,
-                        style = MaterialTheme.typography.labelSmall,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
-            }
-        }
-    }
+    return parts.joinToString(" · ")
 }
 
 @Composable
 fun AppPickerDialog(
     apps: List<InstalledAppItem>,
     selected: Set<String>,
-    title: String = "Select Apps to Suspend",
+    title: String,
+    lockedPackages: Set<String> = emptySet(),
+    headerContent: (@Composable () -> Unit)? = null,
+    showAppList: Boolean = true,
     onDismiss: () -> Unit,
     onConfirm: (Set<String>) -> Unit
 ) {
@@ -675,63 +738,95 @@ fun AppPickerDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(title) },
+        shape = RoundedCornerShape(20.dp),
+        title = {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold
+            )
+        },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                    placeholder = { Text("Search apps...") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                headerContent?.invoke()
 
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 320.dp)
-                ) {
-                    items(filtered, key = { it.packageName }) { app ->
-                        val checked = app.packageName in working
-                        val iconBitmap = remember(app.packageName) {
-                            runCatching {
-                                context.packageManager.getApplicationIcon(app.packageName)
-                                    .toBitmap(width = 72, height = 72)
-                                    .asImageBitmap()
-                            }.getOrNull()
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    working = if (checked) working - app.packageName else working + app.packageName
-                                }
-                                .padding(vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Checkbox(
-                                checked = checked,
-                                onCheckedChange = { isChecked ->
-                                    working = if (isChecked) working + app.packageName else working - app.packageName
-                                }
+                if (showAppList) {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Rounded.Search,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
                             )
-                            if (iconBitmap != null) {
-                                Image(
-                                    bitmap = iconBitmap,
-                                    contentDescription = null,
-                                    modifier = Modifier
-                                        .size(32.dp)
-                                        .padding(end = 4.dp)
-                                )
-                                Spacer(Modifier.width(8.dp))
+                        },
+                        placeholder = { Text("Search") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 300.dp)
+                    ) {
+                        items(filtered, key = { it.packageName }) { app ->
+                            val isLocked = app.packageName in lockedPackages
+                            val checked = isLocked || app.packageName in working
+                            val iconBitmap = remember(app.packageName) {
+                                runCatching {
+                                    context.packageManager.getApplicationIcon(app.packageName)
+                                        .toBitmap(width = 64, height = 64)
+                                        .asImageBitmap()
+                                }.getOrNull()
                             }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(app.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(enabled = !isLocked) {
+                                        working = if (app.packageName in working) {
+                                            working - app.packageName
+                                        } else {
+                                            working + app.packageName
+                                        }
+                                    }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = checked,
+                                    enabled = !isLocked,
+                                    onCheckedChange = { isChecked ->
+                                        if (!isLocked) {
+                                            working = if (isChecked) {
+                                                working + app.packageName
+                                            } else {
+                                                working - app.packageName
+                                            }
+                                        }
+                                    }
+                                )
+                                if (iconBitmap != null) {
+                                    Image(
+                                        bitmap = iconBitmap,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(28.dp),
+                                        alpha = if (isLocked) 0.5f else 1f
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                }
                                 Text(
-                                    app.packageName,
+                                    text = app.label,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (isLocked) {
+                                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                    modifier = Modifier.weight(1f)
                                 )
                             }
                         }
@@ -740,8 +835,11 @@ fun AppPickerDialog(
             }
         },
         confirmButton = {
-            Button(onClick = { onConfirm(working) }) {
-                Text("Done (${working.size})")
+            Button(
+                onClick = { onConfirm(working) },
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Text(if (showAppList) "Done (${working.size})" else "Done")
             }
         },
         dismissButton = {
@@ -758,9 +856,5 @@ private fun formatMinute(minuteOfDay: Int): String {
 }
 
 private fun formatWindow(start: Int, end: Int): String {
-    return when {
-        start == end -> "24 hours"
-        start < end -> "${formatMinute(start)} – ${formatMinute(end)}"
-        else -> "${formatMinute(start)} – ${formatMinute(end)} (+1d)"
-    }
+    return if (start == end) "24h" else "${formatMinute(start)} – ${formatMinute(end)}"
 }

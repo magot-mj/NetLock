@@ -7,6 +7,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 import java.io.FileOutputStream
 
@@ -71,12 +76,29 @@ class PolicyRepository internal constructor(
         if (!file.exists()) return null
         return try {
             val raw = file.readText(Charsets.UTF_8)
-            if (raw.isBlank()) null
-            else json.decodeFromString(NetLockPolicy.serializer(), migrateLegacyJson(raw))
+            if (raw.isBlank()) return null
+            val migrated = migrateLegacyJson(raw)
+            if (!migrated.contains("loosen_policy_scope")) {
+                json.decodeFromString(NetLockPolicy.serializer(), migrated)
+            } else {
+                val cleaned = stripRemovedLegacyPendingActions(migrated)
+                json.decodeFromJsonElement(NetLockPolicy.serializer(), cleaned)
+            }
         } catch (e: Exception) {
             runCatching { Log.e(TAG, "Failed to parse ${file.name}", e) }
             null
         }
+    }
+
+    private fun stripRemovedLegacyPendingActions(migrated: String): JsonObject {
+        val root = json.parseToJsonElement(migrated).jsonObject
+        val pending = root["pendingChanges"] as? JsonArray ?: return root
+        val filtered = pending.filterNot { elem ->
+            val obj = elem as? JsonObject ?: return@filterNot false
+            val action = obj["action"] as? JsonObject ?: return@filterNot false
+            action["type"]?.jsonPrimitive?.contentOrNull == "loosen_policy_scope"
+        }
+        return JsonObject(root.toMutableMap().apply { put("pendingChanges", JsonArray(filtered)) })
     }
 
     internal fun migrateLegacyJson(raw: String): String {

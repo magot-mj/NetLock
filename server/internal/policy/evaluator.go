@@ -153,6 +153,14 @@ func activeLockInEndMs(group *model.Group, action model.PendingAction, now time.
 	}
 }
 
+func isLockInDominated(group *model.Group, action model.PendingAction, nowMs int64) (int64, bool) {
+	normalEff := nowMs + int64(group.Policy.DelayMinutes)*60*1000
+	loc := LoadGroupLocation(group.Timezone)
+	now := time.UnixMilli(nowMs).In(loc)
+	lockInEnd := activeLockInEndMs(group, action, now)
+	return lockInEnd, lockInEnd > normalEff
+}
+
 func hasActiveLockIn(group *model.Group, action model.PendingAction, nowMs int64) bool {
 	loc := LoadGroupLocation(group.Timezone)
 	now := time.UnixMilli(nowMs).In(loc)
@@ -169,26 +177,45 @@ func targetScheduleId(action model.PendingAction) string {
 	return ""
 }
 
-// SyncQueueHead enforces strict FIFO: index 0 is ACTIVE (counting down),
-// and indexes 1+ stay QUEUED with cleared timestamps until reaching index 0.
+// SyncQueueHead enforces strict FIFO for normal delay-gated items while keeping
+// lock-in-dominated active schedule items independent (LOCKED_IN) so they never block FIFO.
 func SyncQueueHead(group *model.Group, nowMs int64) bool {
 	if len(group.PendingQueue) == 0 {
 		return false
 	}
 	changed := false
+	haveActiveFIFO := false
 
-	head := &group.PendingQueue[0]
-	if head.StartedAtMs == nil || head.EffectiveAtMs == nil || head.Status != model.PendingStatusActive {
-		start := nowMs
-		eff := EffectiveAtMs(group, head, nowMs)
-		head.StartedAtMs = &start
-		head.EffectiveAtMs = &eff
-		head.Status = model.PendingStatusActive
-		changed = true
-	}
-
-	for i := 1; i < len(group.PendingQueue); i++ {
+	for i := 0; i < len(group.PendingQueue); i++ {
 		item := &group.PendingQueue[i]
+		if item.Status == model.PendingStatusLockedIn && item.StartedAtMs != nil && item.EffectiveAtMs != nil {
+			continue
+		}
+
+		if !haveActiveFIFO {
+			if item.Status == model.PendingStatusActive && item.StartedAtMs != nil && item.EffectiveAtMs != nil {
+				haveActiveFIFO = true
+				continue
+			}
+			if lockInEnd, dominated := isLockInDominated(group, item.Action, nowMs); dominated {
+				start := nowMs
+				eff := lockInEnd
+				item.StartedAtMs = &start
+				item.EffectiveAtMs = &eff
+				item.Status = model.PendingStatusLockedIn
+				changed = true
+				continue
+			}
+			start := nowMs
+			eff := EffectiveAtMs(group, item, nowMs)
+			item.StartedAtMs = &start
+			item.EffectiveAtMs = &eff
+			item.Status = model.PendingStatusActive
+			changed = true
+			haveActiveFIFO = true
+			continue
+		}
+
 		if item.StartedAtMs == nil && item.EffectiveAtMs == nil && item.Status == model.PendingStatusQueued {
 			continue
 		}
@@ -231,31 +258,40 @@ func expireSchedules(state *model.ServerState, group *model.Group, nowMs int64) 
 	return events
 }
 
-// MatureGroup expires elapsed schedules, applies matured FIFO head items in order,
-// and starts the next item's countdown.
+// MatureGroup expires elapsed schedules, applies matured ACTIVE or LOCKED_IN items,
+// and starts the next FIFO item's countdown.
 func MatureGroup(state *model.ServerState, group *model.Group, nowMs int64) []model.AuditEvent {
 	events := expireSchedules(state, group, nowMs)
 
-	for len(group.PendingQueue) > 0 {
+	for {
 		SyncQueueHead(group, nowMs)
-		head := group.PendingQueue[0]
-		if head.EffectiveAtMs == nil || nowMs < *head.EffectiveAtMs {
+		idx := -1
+		for i := range group.PendingQueue {
+			item := group.PendingQueue[i]
+			if (item.Status == model.PendingStatusActive || item.Status == model.PendingStatusLockedIn) &&
+				item.EffectiveAtMs != nil && nowMs >= *item.EffectiveAtMs {
+				idx = i
+				break
+			}
+		}
+		if idx == -1 {
 			break
 		}
 
-		applyAction(state, group, head.Action, nowMs)
+		matured := group.PendingQueue[idx]
+		applyAction(state, group, matured.Action, nowMs)
 		group.Revision++
 		state.Revision++
 		events = append(events, model.AuditEvent{
 			TimestampMs: nowMs,
 			Actor:       "system:maturation",
 			GroupId:     group.Id,
-			Action:      string(head.Action.Type),
+			Action:      string(matured.Action.Type),
 			Outcome:     "applied",
-			Detail:      head.Summary,
+			Detail:      matured.Summary,
 		})
 
-		group.PendingQueue = group.PendingQueue[1:]
+		group.PendingQueue = append(group.PendingQueue[:idx], group.PendingQueue[idx+1:]...)
 	}
 
 	return events

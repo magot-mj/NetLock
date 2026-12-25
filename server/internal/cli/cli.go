@@ -436,7 +436,7 @@ func runSchedule(c *Client, args []string, asJSON bool, out io.Writer) error {
 		startRaw := fs.String("start", "", "Start time HH:MM")
 		endRaw := fs.String("end", "", "End time HH:MM")
 		internet := fs.Bool("internet", true, "Block whole internet")
-		essential := fs.Bool("essential", false, "Allow essential apps during internet block")
+		essential := fs.Bool("essential", true, "Allow essential apps during internet block")
 		suspendOthers := fs.Bool("suspend-others", false, "Suspend all non-essential apps while active")
 		appsRaw := fs.String("apps", "", "Comma-separated blocked package names")
 		enabled := fs.Bool("enabled", true, "Schedule enabled")
@@ -614,11 +614,11 @@ func runPending(c *Client, args []string, asJSON bool, out io.Writer) error {
 			return nil
 		}
 		for i, p := range list {
-			eff := "paused"
+			eff := "queued"
 			if p.EffectiveAtMs != nil {
 				eff = formatMs(*p.EffectiveAtMs)
 			}
-			fmt.Fprintf(out, "#%d  %-18s  %-7s  effective=%-19s  %s\n", i+1, p.Id, p.Status, eff, p.Summary)
+			fmt.Fprintf(out, "#%d  %-18s  %-9s  effective=%-19s  %s\n", i+1, p.Id, p.Status, eff, p.Summary)
 		}
 		return nil
 
@@ -809,7 +809,7 @@ func printMutation(out io.Writer, asJSON bool, res model.MutationResult) error {
 		return printJSON(out, res)
 	}
 	if res.Pending != nil {
-		eff := "paused"
+		eff := "queued"
 		if res.Pending.EffectiveAtMs != nil {
 			eff = formatMs(*res.Pending.EffectiveAtMs)
 		}

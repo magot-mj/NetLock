@@ -14,6 +14,7 @@ import com.netlock.app.model.PendingAction
 import com.netlock.app.model.PendingChange
 import com.netlock.app.model.PendingStatus
 import com.netlock.app.model.Schedule
+import com.netlock.app.model.SuspendMode
 import java.time.ZoneId
 import java.util.UUID
 
@@ -160,7 +161,7 @@ object DelayClassifier {
         }
         return queueChange(
             policy = policy,
-            summary = "Reduce delay from ${formatMinutes(policy.delayMinutes)} to ${formatMinutes(newDelayMinutes)}",
+            summary = "Delay → ${formatMinutes(newDelayMinutes)}",
             action = PendingAction.DecreaseDelay(newDelayMinutes),
             clock = clock,
             dedupKey = "delay"
@@ -232,7 +233,7 @@ object DelayClassifier {
 
         return queueChange(
             policy = policy,
-            summary = "Delete schedule '${target.name}'",
+            summary = "Delete ${target.name}",
             action = action,
             clock = clock,
             dedupKey = "schedule:$scheduleId"
@@ -299,7 +300,7 @@ object DelayClassifier {
 
         return queueChange(
             policy = policy,
-            summary = "Disable schedule '${target.name}'",
+            summary = "Disable ${target.name}",
             action = action,
             clock = clock,
             dedupKey = "schedule:$scheduleId"
@@ -360,7 +361,7 @@ object DelayClassifier {
 
         return queueChange(
             policy = policy,
-            summary = "Loosen schedule '${stamped.name}'",
+            summary = "Edit ${stamped.name}",
             action = action,
             clock = clock,
             dedupKey = "schedule:${stamped.id}"
@@ -407,7 +408,7 @@ object DelayClassifier {
 
         return queueChange(
             policy = basePolicy,
-            summary = "Loosen Device Owner hardening restrictions",
+            summary = "Locks",
             action = PendingAction.LoosenHardening(updated),
             clock = clock,
             dedupKey = "hardening"
@@ -448,7 +449,7 @@ object DelayClassifier {
 
         return queueChange(
             policy = policy,
-            summary = "Change Private DNS from ${describeDns(old)} to ${describeDns(normalized)}",
+            summary = "DNS → ${describeDns(normalized)}",
             action = PendingAction.LoosenDns(normalized),
             clock = clock,
             dedupKey = "dns"
@@ -492,11 +493,87 @@ object DelayClassifier {
 
         return queueChange(
             policy = basePolicy,
-            summary = "Allow ${added.size} new essential internet app(s)",
+            summary = "Essential",
             action = PendingAction.LoosenAllowedApps(updatedPackages),
             clock = clock,
             dedupKey = "allowed_apps"
         )
+    }
+
+    fun requestSuspendPolicyChange(
+        policy: NetLockPolicy,
+        mode: SuspendMode,
+        packages: Set<String>,
+        clock: ClockSnapshot
+    ): MutationOutcome {
+        val oldMode = policy.suspendMode
+        val oldPkgs = policy.suspendedPackages
+        if (mode == oldMode && packages == oldPkgs) {
+            return MutationOutcome.AppliedImmediately(policy, "Unchanged.")
+        }
+
+        val oldRank = suspendModeRank(oldMode)
+        val newRank = suspendModeRank(mode)
+
+        // Switching to a stricter mode applies immediately (keeps union of packages when entering CUSTOM).
+        if (newRank > oldRank) {
+            val cleaned = cancelByDedupKey(
+                policy = policy.copy(suspendMode = mode, suspendedPackages = packages),
+                dedupKey = "suspend_policy",
+                clock = clock
+            )
+            return MutationOutcome.AppliedImmediately(cleaned, "Suspend updated.")
+        }
+
+        // Same mode: package additions tighten immediately, removals queue behind delay.
+        if (newRank == oldRank) {
+            val removed = oldPkgs - packages
+            if (removed.isEmpty() || policy.effectiveDelayMinutes() == 0) {
+                val cleaned = cancelByDedupKey(
+                    policy = policy.copy(suspendMode = mode, suspendedPackages = packages),
+                    dedupKey = "suspend_policy",
+                    clock = clock
+                )
+                return MutationOutcome.AppliedImmediately(cleaned, "Suspend updated.")
+            }
+            val tightenedNow = oldPkgs + packages
+            val basePolicy = if (tightenedNow != oldPkgs) {
+                policy.copy(suspendedPackages = tightenedNow)
+            } else {
+                policy
+            }
+            return queueChange(
+                policy = basePolicy,
+                summary = "Suspend",
+                action = PendingAction.LoosenSuspendPolicy(mode, packages),
+                clock = clock,
+                dedupKey = "suspend_policy"
+            )
+        }
+
+        // Switching to a looser mode waits behind delay (unless effective delay is 0).
+        if (policy.effectiveDelayMinutes() == 0) {
+            val cleaned = cancelByDedupKey(
+                policy = policy.copy(suspendMode = mode, suspendedPackages = packages),
+                dedupKey = "suspend_policy",
+                clock = clock
+            )
+            return MutationOutcome.AppliedImmediately(cleaned, "Suspend updated.")
+        }
+
+        return queueChange(
+            policy = policy,
+            summary = "Suspend",
+            action = PendingAction.LoosenSuspendPolicy(mode, packages),
+            clock = clock,
+            dedupKey = "suspend_policy"
+        )
+    }
+
+    private fun suspendModeRank(mode: SuspendMode): Int = when (mode) {
+        SuspendMode.CUSTOM -> 0
+        SuspendMode.NON_ESSENTIAL -> 1
+        SuspendMode.ALL -> 2
     }
 
     fun requestAllowLanChange(
@@ -531,7 +608,7 @@ object DelayClassifier {
         }
         return queueChange(
             policy = policy,
-            summary = "Allow local network (LAN) during locks",
+            summary = "LAN → On",
             action = PendingAction.LoosenLan(true),
             clock = clock,
             dedupKey = "lan"
@@ -573,7 +650,7 @@ object DelayClassifier {
 
         return queueChange(
             policy = basePolicy,
-            summary = "Unlock Device Owner release",
+            summary = "Release",
             action = PendingAction.ReleaseDeviceOwner,
             clock = clock,
             dedupKey = "release_device_owner"
@@ -626,7 +703,7 @@ object DelayClassifier {
         if (!old.enabled) return true
         if (!updated.enabled) return false
         if (old.blockAllInternet && !updated.blockAllInternet) return false
-        if (old.blockAllInternet && !old.allowEssentialApps && updated.allowEssentialApps) return false
+        if ((old.blockAllInternet || old.suspendNonEssential) && !old.allowEssentialApps && updated.allowEssentialApps) return false
         if (old.suspendNonEssential && !updated.suspendNonEssential) return false
         if (!updated.blockedPackages.containsAll(old.blockedPackages)) return false
         if (old.expiresAtMs == 0L && updated.expiresAtMs > 0L) return false
@@ -687,37 +764,74 @@ object DelayClassifier {
         val entry: PendingChange
         if (existingIdx >= 0) {
             val existing = list[existingIdx]
+            var updatedStatus = existing.status
+            var updatedStart = existing.startedAtMs
             var updatedEff = existing.effectiveAtMs
             var updatedDur = existing.durationMs
-            if (existing.status == PendingStatus.ACTIVE && updatedEff != null) {
+            var updatedElapsed = existing.createdAtElapsedMs
+            var updatedBoot = existing.bootCount
+            if ((existing.status == PendingStatus.ACTIVE || existing.status == PendingStatus.LOCKED_IN) &&
+                updatedEff != null
+            ) {
                 val lockInEnd = PolicyEvaluator.activeLockInEndMs(policy, action, clock)
                 if (lockInEnd > updatedEff) {
                     val extra = lockInEnd - updatedEff
                     updatedEff = lockInEnd
                     updatedDur = existing.durationMs + extra
                 }
+            } else if (existing.status == PendingStatus.QUEUED) {
+                val lockInEnd = PolicyEvaluator.isLockInDominated(policy, action, clock)
+                if (lockInEnd != null) {
+                    updatedStatus = PendingStatus.LOCKED_IN
+                    updatedStart = clock.epochMs
+                    updatedEff = lockInEnd
+                    updatedDur = (lockInEnd - clock.epochMs).coerceAtLeast(0L)
+                    updatedElapsed = clock.elapsedMs
+                    updatedBoot = clock.bootCount
+                }
             }
             entry = existing.copy(
                 summary = summary,
                 action = action,
+                status = updatedStatus,
+                startedAtMs = updatedStart,
                 effectiveAtMs = updatedEff,
-                durationMs = updatedDur
+                durationMs = updatedDur,
+                createdAtElapsedMs = updatedElapsed,
+                bootCount = updatedBoot
             )
             list[existingIdx] = entry
         } else {
-            entry = PendingChange(
-                id = UUID.randomUUID().toString(),
-                summary = summary,
-                createdAtMs = clock.epochMs,
-                status = PendingStatus.QUEUED,
-                startedAtMs = null,
-                effectiveAtMs = null,
-                durationMs = 0L,
-                createdAtElapsedMs = 0L,
-                bootCount = clock.bootCount,
-                action = action,
-                dedupKey = dedupKey
-            )
+            val lockInEnd = PolicyEvaluator.isLockInDominated(policy, action, clock)
+            entry = if (lockInEnd != null) {
+                PendingChange(
+                    id = UUID.randomUUID().toString(),
+                    summary = summary,
+                    createdAtMs = clock.epochMs,
+                    status = PendingStatus.LOCKED_IN,
+                    startedAtMs = clock.epochMs,
+                    effectiveAtMs = lockInEnd,
+                    durationMs = (lockInEnd - clock.epochMs).coerceAtLeast(0L),
+                    createdAtElapsedMs = clock.elapsedMs,
+                    bootCount = clock.bootCount,
+                    action = action,
+                    dedupKey = dedupKey
+                )
+            } else {
+                PendingChange(
+                    id = UUID.randomUUID().toString(),
+                    summary = summary,
+                    createdAtMs = clock.epochMs,
+                    status = PendingStatus.QUEUED,
+                    startedAtMs = null,
+                    effectiveAtMs = null,
+                    durationMs = 0L,
+                    createdAtElapsedMs = 0L,
+                    bootCount = clock.bootCount,
+                    action = action,
+                    dedupKey = dedupKey
+                )
+            }
             list += entry
         }
 
@@ -730,7 +844,7 @@ object DelayClassifier {
     }
 
     private fun describeDns(config: DnsConfig): String = when (config.mode) {
-        DnsMode.SYSTEM_DEFAULT -> "System Default"
+        DnsMode.SYSTEM_DEFAULT -> "Default"
         DnsMode.OFF -> "Off"
         DnsMode.LOCKED_HOST -> config.hostname
     }

@@ -183,4 +183,57 @@ class PolicyRepositoryTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `removed v1_0 loosen_policy_scope pending item is dropped while retaining all other data`() {
+        val dir = newTempDir()
+        try {
+            val legacyJson = """
+                {
+                  "delayMinutes": 45,
+                  "allowedPackages": ["com.maps"],
+                  "pendingChanges": [
+                    {
+                      "id": "p-scope",
+                      "summary": "Change scope",
+                      "createdAtEpochMs": 1000,
+                      "effectiveAtEpochMs": 2000,
+                      "durationMs": 1000,
+                      "createdAtElapsedMs": 100,
+                      "bootCount": 1,
+                      "action": {
+                        "type": "loosen_policy_scope",
+                        "setting": "DELAY",
+                        "newScope": "LOCAL"
+                      }
+                    },
+                    {
+                      "id": "p-lan",
+                      "summary": "LAN → On",
+                      "createdAtEpochMs": 1000,
+                      "effectiveAtEpochMs": 2000,
+                      "durationMs": 1000,
+                      "createdAtElapsedMs": 100,
+                      "bootCount": 1,
+                      "action": {
+                        "type": "loosen_lan",
+                        "allowLan": true
+                      }
+                    }
+                  ]
+                }
+            """.trimIndent()
+
+            File(dir, "netlock_policy.json").writeText(legacyJson, Charsets.UTF_8)
+            val loaded = PolicyRepository(dir).getCurrent()
+
+            assertEquals(45, loaded.delayMinutes)
+            assertEquals(setOf("com.maps"), loaded.allowedPackages)
+            assertEquals(1, loaded.pendingChanges.size)
+            assertEquals("p-lan", loaded.pendingChanges[0].id)
+            assertTrue(loaded.pendingChanges[0].action is PendingAction.LoosenLan)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

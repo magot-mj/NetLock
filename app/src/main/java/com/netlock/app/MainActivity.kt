@@ -5,23 +5,26 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.HourglassTop
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -31,8 +34,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import com.netlock.app.ui.NetLockViewModel
 import com.netlock.app.ui.screens.ControlScreen
 import com.netlock.app.ui.screens.PendingScreen
@@ -42,9 +48,9 @@ import com.netlock.app.ui.theme.NetLockTheme
 import kotlinx.coroutines.launch
 
 private enum class NetLockTab(val label: String, val icon: ImageVector) {
-    CONTROL("Control", Icons.Rounded.Shield),
+    LOCK("Lock", Icons.Rounded.Lock),
     SCHEDULES("Schedules", Icons.Rounded.Schedule),
-    PENDING("Pending", Icons.Rounded.HourglassTop),
+    QUEUE("Queue", Icons.Rounded.HourglassTop),
     SETTINGS("Settings", Icons.Rounded.Settings)
 }
 
@@ -68,13 +74,12 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun NetLockRoot(viewModel: NetLockViewModel) {
     val uiState by viewModel.uiState.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
-    var activeTab by rememberSaveable { mutableStateOf(NetLockTab.CONTROL) }
+    var activeTab by rememberSaveable { mutableStateOf(NetLockTab.LOCK) }
 
     LaunchedEffect(Unit) {
         viewModel.snackbarEvents.collect { msg ->
@@ -88,20 +93,39 @@ private fun NetLockRoot(viewModel: NetLockViewModel) {
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text("NetLock") }
-            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .height(42.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "NetLock",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
-            NavigationBar {
+            NavigationBar(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                tonalElevation = 0.dp
+            ) {
                 NetLockTab.entries.forEach { tab ->
                     NavigationBarItem(
                         selected = activeTab == tab,
                         onClick = { activeTab = tab },
-                        label = { Text(tab.label) },
+                        label = {
+                            Text(
+                                text = tab.label,
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        },
                         icon = {
-                            if (tab == NetLockTab.PENDING && pendingBadgeCount > 0) {
+                            if (tab == NetLockTab.QUEUE && pendingBadgeCount > 0) {
                                 BadgedBox(badge = { Badge { Text(pendingBadgeCount.toString()) } }) {
                                     Icon(tab.icon, contentDescription = tab.label)
                                 }
@@ -115,7 +139,7 @@ private fun NetLockRoot(viewModel: NetLockViewModel) {
         }
     ) { innerPadding ->
         when (activeTab) {
-            NetLockTab.CONTROL -> ControlScreen(
+            NetLockTab.LOCK -> ControlScreen(
                 uiState = uiState,
                 onEngageKillSwitch = viewModel::engageKillSwitch,
                 onExtendKillSwitch = viewModel::extendKillSwitch,
@@ -134,7 +158,7 @@ private fun NetLockRoot(viewModel: NetLockViewModel) {
                 modifier = Modifier.padding(innerPadding)
             )
 
-            NetLockTab.PENDING -> PendingScreen(
+            NetLockTab.QUEUE -> PendingScreen(
                 uiState = uiState,
                 onChangeDelay = viewModel::changeDelay,
                 onCancelPending = viewModel::cancelPendingChange,
@@ -149,6 +173,7 @@ private fun NetLockRoot(viewModel: NetLockViewModel) {
                 onUpdateAllowLan = viewModel::updateAllowLan,
                 onUpdatePrivateDns = viewModel::updatePrivateDns,
                 onUpdateAllowedInternetApps = viewModel::updateAllowedInternetApps,
+                onUpdateSuspendPolicy = viewModel::updateSuspendPolicy,
                 onUpdateSyncConfig = viewModel::updateSyncConfig,
                 onTestSyncConnection = viewModel::testSyncConnection,
                 onSyncNow = viewModel::syncNow,

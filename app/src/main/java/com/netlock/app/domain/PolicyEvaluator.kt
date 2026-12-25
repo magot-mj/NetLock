@@ -11,6 +11,7 @@ import com.netlock.app.model.PendingChange
 import com.netlock.app.model.PendingStatus
 import com.netlock.app.model.RELEASE_DPC_WINDOW_MS
 import com.netlock.app.model.Schedule
+import com.netlock.app.model.SuspendMode
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZonedDateTime
@@ -140,6 +141,16 @@ object PolicyEvaluator {
         return window.endEpochMs ?: 0L
     }
 
+    fun isLockInDominated(
+        policy: NetLockPolicy,
+        action: PendingAction,
+        clock: ClockSnapshot
+    ): Long? {
+        val normalDelayMs = policy.effectiveDelayMinutes().toLong().coerceAtLeast(0L) * 60_000L
+        val lockInEnd = activeLockInEndMs(policy, action, clock)
+        return if (lockInEnd > clock.epochMs + normalDelayMs) lockInEnd else null
+    }
+
     fun hasActiveLockIn(
         policy: NetLockPolicy,
         action: PendingAction,
@@ -149,8 +160,8 @@ object PolicyEvaluator {
     }
 
     /**
-     * Enforces strict serial FIFO ordering: index 0 is ACTIVE (counting down with
-     * normalDelay + Active-Schedule Lock-In), while indexes 1+ stay QUEUED (paused).
+     * Enforces strict serial FIFO ordering for normal delay-gated items while keeping
+     * lock-in-dominated active schedule items independent (LOCKED_IN) so they never block FIFO.
      */
     fun syncQueueHead(
         queue: List<PendingChange>,
@@ -159,27 +170,47 @@ object PolicyEvaluator {
     ): List<PendingChange> {
         if (queue.isEmpty()) return queue
         val result = ArrayList<PendingChange>(queue.size)
+        var haveActiveFifo = false
 
-        val head = queue[0]
-        if (head.status != PendingStatus.ACTIVE || head.effectiveAtMs == null) {
-            val normalDelayMs = policy.effectiveDelayMinutes().toLong().coerceAtLeast(0L) * 60_000L
-            val lockInEnd = activeLockInEndMs(policy, head.action, clock)
-            val eff = maxOf(clock.epochMs + normalDelayMs, lockInEnd)
-            val dur = (eff - clock.epochMs).coerceAtLeast(0L)
-            result += head.copy(
-                status = PendingStatus.ACTIVE,
-                startedAtMs = clock.epochMs,
-                effectiveAtMs = eff,
-                durationMs = dur,
-                createdAtElapsedMs = clock.elapsedMs,
-                bootCount = clock.bootCount
-            )
-        } else {
-            result += head
-        }
+        for (item in queue) {
+            if (item.status == PendingStatus.LOCKED_IN && item.effectiveAtMs != null) {
+                result += item
+                continue
+            }
 
-        for (i in 1 until queue.size) {
-            val item = queue[i]
+            if (!haveActiveFifo) {
+                if (item.status == PendingStatus.ACTIVE && item.effectiveAtMs != null) {
+                    result += item
+                    haveActiveFifo = true
+                    continue
+                }
+                val lockInEnd = isLockInDominated(policy, item.action, clock)
+                if (lockInEnd != null) {
+                    result += item.copy(
+                        status = PendingStatus.LOCKED_IN,
+                        startedAtMs = clock.epochMs,
+                        effectiveAtMs = lockInEnd,
+                        durationMs = (lockInEnd - clock.epochMs).coerceAtLeast(0L),
+                        createdAtElapsedMs = clock.elapsedMs,
+                        bootCount = clock.bootCount
+                    )
+                    continue
+                }
+                val normalDelayMs = policy.effectiveDelayMinutes().toLong().coerceAtLeast(0L) * 60_000L
+                val eff = maxOf(clock.epochMs + normalDelayMs, activeLockInEndMs(policy, item.action, clock))
+                val dur = (eff - clock.epochMs).coerceAtLeast(0L)
+                result += item.copy(
+                    status = PendingStatus.ACTIVE,
+                    startedAtMs = clock.epochMs,
+                    effectiveAtMs = eff,
+                    durationMs = dur,
+                    createdAtElapsedMs = clock.elapsedMs,
+                    bootCount = clock.bootCount
+                )
+                haveActiveFifo = true
+                continue
+            }
+
             if (item.status == PendingStatus.QUEUED &&
                 item.startedAtMs == null &&
                 item.effectiveAtMs == null &&
@@ -214,35 +245,47 @@ object PolicyEvaluator {
             working = working.copy(schedules = expiredUpdated)
         }
 
-        // 1. Strict serial FIFO maturation (next item starts fresh from clock.epochMs)
+        // 1. Strict serial FIFO maturation for ACTIVE items + independent LOCKED_IN maturation
         var queue = working.pendingChanges
         var didMature = false
-        while (queue.isNotEmpty()) {
+        while (true) {
             queue = syncQueueHead(queue, working, clock)
-            val head = queue[0]
-            val effAt = head.effectiveAtMs ?: break
-            val rem = remainingMs(
-                targetEpochMs = effAt,
-                durationMs = head.durationMs,
-                createdElapsedMs = head.createdAtElapsedMs,
-                createdBootCount = head.bootCount,
-                clock = clock
-            )
-            if (rem == 0L) {
-                working = applyMaturedAction(working, head.action, clock)
-                queue = queue.drop(1)
-                didMature = true
+            val maturedIdx = queue.indexOfFirst { item ->
+                (item.status == PendingStatus.ACTIVE || item.status == PendingStatus.LOCKED_IN) &&
+                    item.effectiveAtMs != null &&
+                    remainingMs(
+                        targetEpochMs = item.effectiveAtMs,
+                        durationMs = item.durationMs,
+                        createdElapsedMs = item.createdAtElapsedMs,
+                        createdBootCount = item.bootCount,
+                        clock = clock
+                    ) == 0L
+            }
+            if (maturedIdx < 0) break
+            working = applyMaturedAction(working, queue[maturedIdx].action, clock)
+            queue = queue.toMutableList().apply { removeAt(maturedIdx) }
+            didMature = true
+        }
+        queue = queue.map { item ->
+            if ((item.status == PendingStatus.ACTIVE || item.status == PendingStatus.LOCKED_IN) &&
+                item.effectiveAtMs != null &&
+                item.bootCount != clock.bootCount
+            ) {
+                val rem = remainingMs(
+                    targetEpochMs = item.effectiveAtMs,
+                    durationMs = item.durationMs,
+                    createdElapsedMs = item.createdAtElapsedMs,
+                    createdBootCount = item.bootCount,
+                    clock = clock
+                )
+                item.copy(
+                    effectiveAtMs = clock.epochMs + rem,
+                    durationMs = rem,
+                    createdAtElapsedMs = clock.elapsedMs,
+                    bootCount = clock.bootCount
+                )
             } else {
-                if (head.bootCount != clock.bootCount) {
-                    val reanchored = head.copy(
-                        effectiveAtMs = clock.epochMs + rem,
-                        durationMs = rem,
-                        createdAtElapsedMs = clock.elapsedMs,
-                        bootCount = clock.bootCount
-                    )
-                    queue = listOf(reanchored) + queue.drop(1)
-                }
-                break
+                item
             }
         }
         if (didMature || queue != working.pendingChanges) {
@@ -297,11 +340,21 @@ object PolicyEvaluator {
 
         val allActiveSchedules = activeLocalSchedules + activeGroupSchedules
         val blockAllInternet = killSwitchActive || allActiveSchedules.any { it.blockAllInternet }
-        val suspendNonEssential = (killSwitchActive && working.killSwitch?.suspendNonEssential == true) ||
-            allActiveSchedules.any { it.suspendNonEssential }
+        val localSuspendTriggered = (killSwitchActive && working.killSwitch?.suspendNonEssential == true) ||
+            activeLocalSchedules.any { it.suspendNonEssential }
+        val groupSuspendTriggered = activeGroupSchedules.any { it.suspendNonEssential }
+
+        val suspendAllUserApps = localSuspendTriggered && working.suspendMode == SuspendMode.ALL
+        val suspendNonEssential = groupSuspendTriggered ||
+            (localSuspendTriggered && working.suspendMode == SuspendMode.NON_ESSENTIAL)
+        val localCustomSuspended = if (localSuspendTriggered && working.suspendMode == SuspendMode.CUSTOM) {
+            working.suspendedPackages
+        } else {
+            emptySet()
+        }
         val desiredSuspendedPackages = allActiveSchedules
             .flatMap { it.blockedPackages }
-            .toSet()
+            .toSet() + localCustomSuspended
 
         // Effective policy = stricter(group, local); see docs for LAN & essential-app pool rationale.
         val effectiveAllowedPool = working.allowedPackages +
@@ -352,6 +405,7 @@ object PolicyEvaluator {
             blockAllInternet = blockAllInternet,
             effectiveAllowLan = effectiveAllowLan,
             suspendNonEssential = suspendNonEssential,
+            suspendAllUserApps = suspendAllUserApps,
             desiredSuspendedPackages = desiredSuspendedPackages,
             effectiveEssentialPackages = effectiveEssentialPackages,
             effectiveAllowedInternetPackages = effectiveAllowedInternetPackages,
@@ -410,6 +464,13 @@ object PolicyEvaluator {
                 policy.copy(allowedPackages = action.updatedPackages)
             }
 
+            is PendingAction.LoosenSuspendPolicy -> {
+                policy.copy(
+                    suspendMode = action.mode,
+                    suspendedPackages = action.packages
+                )
+            }
+
             is PendingAction.LoosenLan -> {
                 policy.copy(allowLan = action.allowLan)
             }
@@ -441,18 +502,21 @@ object PolicyEvaluator {
             }
         }
 
-        // Only the FIFO head item actively counts down.
-        val head = policy.pendingChanges.firstOrNull()
-        if (head != null && head.status == PendingStatus.ACTIVE && head.effectiveAtMs != null) {
-            val rem = remainingMs(
-                targetEpochMs = head.effectiveAtMs,
-                durationMs = head.durationMs,
-                createdElapsedMs = head.createdAtElapsedMs,
-                createdBootCount = head.bootCount,
-                clock = clock
-            )
-            if (rem > 0L) {
-                candidates += clock.epochMs + rem
+        // All ACTIVE and LOCKED_IN pending items actively count down.
+        for (item in policy.pendingChanges) {
+            if ((item.status == PendingStatus.ACTIVE || item.status == PendingStatus.LOCKED_IN) &&
+                item.effectiveAtMs != null
+            ) {
+                val rem = remainingMs(
+                    targetEpochMs = item.effectiveAtMs,
+                    durationMs = item.durationMs,
+                    createdElapsedMs = item.createdAtElapsedMs,
+                    createdBootCount = item.bootCount,
+                    clock = clock
+                )
+                if (rem > 0L) {
+                    candidates += clock.epochMs + rem
+                }
             }
         }
 

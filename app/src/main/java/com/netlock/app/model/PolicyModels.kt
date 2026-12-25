@@ -12,6 +12,13 @@ const val MAX_KILL_SWITCH_MS:       Long = MAX_KILL_SWITCH_MINUTES.toLong() * 60
 const val RELEASE_DPC_WINDOW_MS:    Long = 15 * 60_000L
 
 @Serializable
+enum class SuspendMode {
+    CUSTOM,
+    NON_ESSENTIAL,
+    ALL
+}
+
+@Serializable
 data class SyncConfig(
     val enabled: Boolean = false,
     val serverUrl: String = "",
@@ -32,6 +39,8 @@ data class NetLockPolicy(
     val hardening: Hardening = Hardening(),
     val dns: DnsConfig = DnsConfig(),
     val allowedPackages: Set<String> = emptySet(),
+    val suspendMode: SuspendMode = SuspendMode.NON_ESSENTIAL,
+    val suspendedPackages: Set<String> = emptySet(),
     val allowLan: Boolean = false,
     val pendingChanges: List<PendingChange> = emptyList(),
     val groupSnapshot: GroupSnapshot? = null,
@@ -102,6 +111,13 @@ sealed interface PendingAction {
     data class LoosenAllowedApps(val updatedPackages: Set<String>) : PendingAction
 
     @Serializable
+    @SerialName("loosen_suspend_policy")
+    data class LoosenSuspendPolicy(
+        val mode: SuspendMode,
+        val packages: Set<String>
+    ) : PendingAction
+
+    @Serializable
     @SerialName("loosen_lan")
     data class LoosenLan(val allowLan: Boolean) : PendingAction
 
@@ -127,6 +143,7 @@ data class EvaluationResult(
     val blockAllInternet: Boolean,
     val effectiveAllowLan: Boolean = false,
     val suspendNonEssential: Boolean = false,
+    val suspendAllUserApps: Boolean = false,
     val desiredSuspendedPackages: Set<String>,
     val effectiveEssentialPackages: Set<String> = emptySet(),
     val effectiveAllowedInternetPackages: Set<String>,

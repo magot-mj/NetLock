@@ -14,6 +14,7 @@ import com.netlock.app.model.PendingChange
 import com.netlock.app.model.PendingStatus
 import com.netlock.app.model.RELEASE_DPC_WINDOW_MS
 import com.netlock.app.model.Schedule
+import com.netlock.app.model.SuspendMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -150,7 +151,7 @@ class PolicyEvaluatorTest {
             id = "s1",
             name = "Morning",
             enabled = true,
-            daysOfWeek = setOf(1),
+            daysOfWeek = setOf(2), // Tuesday (inactive on Monday 11:05 so pure FIFO runs)
             startMin = 8 * 60,
             endMin = 12 * 60
         )
@@ -191,7 +192,7 @@ class PolicyEvaluatorTest {
         )
 
         // At t0 + 65m: ONLY c1 matures (delay drops 60 -> 15).
-        // c2 starts fresh at t0 + 65m with active lock-in until 12:00 (115m away), c3 stays QUEUED.
+        // c2 starts fresh at t0 + 65m with the updated 15m delay, c3 stays QUEUED.
         val t1 = t0 + 65 * 60_000L
         val clock1 = ClockSnapshot(t1, 10_000L + 65 * 60_000L, 1, utc)
         val eval1 = PolicyEvaluator.evaluate(policy, clock1)
@@ -201,12 +202,12 @@ class PolicyEvaluatorTest {
         val c2Active = eval1.updatedPolicy.pendingChanges[0]
         val c3Queued = eval1.updatedPolicy.pendingChanges[1]
         assertEquals(PendingStatus.ACTIVE, c2Active.status)
-        assertEquals(zdt(2026, 12, 14, 12, 0).toInstant().toEpochMilli(), c2Active.effectiveAtMs)
+        assertEquals(t1 + 15 * 60_000L, c2Active.effectiveAtMs)
         assertEquals(PendingStatus.QUEUED, c3Queued.status)
         assertNull(c3Queued.effectiveAtMs)
 
-        // At 12:05: c2 matures, c3 starts fresh with the updated 15m delay.
-        val t2 = zdt(2026, 12, 14, 12, 5).toInstant().toEpochMilli()
+        // At t1 + 20m: c2 matures, c3 starts fresh with the updated 15m delay.
+        val t2 = t1 + 20 * 60_000L
         val clock2 = ClockSnapshot(t2, 10_000L + (t2 - t0), 1, utc)
         val eval2 = PolicyEvaluator.evaluate(eval1.updatedPolicy, clock2)
         assertTrue(eval2.updatedPolicy.schedules.isEmpty())
@@ -216,7 +217,7 @@ class PolicyEvaluatorTest {
         assertEquals(t2 + 15 * 60_000L, c3Active.effectiveAtMs)
         assertNull(eval2.updatedPolicy.releaseDeviceOwnerMaturedAtEpochMs)
 
-        // At 12:20: c3 matures and schedules exact 15m expiry transition.
+        // At t2 + 15m: c3 matures and schedules exact 15m expiry transition.
         val t3 = t2 + 15 * 60_000L
         val clock3 = ClockSnapshot(t3, 10_000L + (t3 - t0), 1, utc)
         val eval3 = PolicyEvaluator.evaluate(eval2.updatedPolicy, clock3)
@@ -562,5 +563,129 @@ class PolicyEvaluatorTest {
         assertEquals(DnsConfig(DnsMode.LOCKED_HOST, "dns.quad9.net"), eval.effectiveDns)
         assertTrue(eval.effectiveAllowLan)
         assertEquals(setOf("com.local.app", "com.group.app"), eval.effectiveAllowedInternetPackages)
+    }
+
+    @Test
+    fun `suspendMode ALL, NON_ESSENTIAL, CUSTOM, and LoosenSuspendPolicy maturation evaluate correctly`() {
+        val nowEpoch = zdt(2026, 12, 14, 10, 0).toInstant().toEpochMilli()
+        val clock = ClockSnapshot(nowEpoch, 10_000L, 1, utc)
+        val ks = KillSwitchState(
+            startedAtEpochMs = nowEpoch,
+            endsAtEpochMs = nowEpoch + 60 * 60_000L,
+            durationMs = 60 * 60_000L,
+            startedAtElapsedMs = 10_000L,
+            bootCount = 1,
+            allowEssentialApps = true,
+            suspendNonEssential = true
+        )
+
+        val allEval = PolicyEvaluator.evaluate(NetLockPolicy(killSwitch = ks, suspendMode = SuspendMode.ALL), clock)
+        assertTrue(allEval.suspendAllUserApps)
+        assertFalse(allEval.suspendNonEssential)
+
+        val nonEssEval = PolicyEvaluator.evaluate(NetLockPolicy(killSwitch = ks, suspendMode = SuspendMode.NON_ESSENTIAL), clock)
+        assertFalse(nonEssEval.suspendAllUserApps)
+        assertTrue(nonEssEval.suspendNonEssential)
+
+        val customEval = PolicyEvaluator.evaluate(
+            NetLockPolicy(
+                killSwitch = ks,
+                suspendMode = SuspendMode.CUSTOM,
+                suspendedPackages = setOf("com.x", "com.y")
+            ),
+            clock
+        )
+        assertFalse(customEval.suspendAllUserApps)
+        assertFalse(customEval.suspendNonEssential)
+        assertEquals(setOf("com.x", "com.y"), customEval.desiredSuspendedPackages)
+
+        // Maturing LoosenSuspendPolicy updates suspendMode and suspendedPackages
+        val pending = NetLockPolicy(
+            suspendMode = SuspendMode.ALL,
+            pendingChanges = listOf(
+                PendingChange(
+                    id = "p-susp",
+                    summary = "Suspend",
+                    createdAtMs = nowEpoch - 120_000L,
+                    status = PendingStatus.ACTIVE,
+                    startedAtMs = nowEpoch - 120_000L,
+                    effectiveAtMs = nowEpoch - 1_000L,
+                    durationMs = 60_000L,
+                    createdAtElapsedMs = 1_000L,
+                    bootCount = 1,
+                    action = PendingAction.LoosenSuspendPolicy(SuspendMode.CUSTOM, setOf("com.z")),
+                    dedupKey = "suspend_policy"
+                )
+            )
+        )
+        val matured = PolicyEvaluator.evaluate(pending, ClockSnapshot(nowEpoch, 70_000L, 1, utc))
+        assertEquals(SuspendMode.CUSTOM, matured.updatedPolicy.suspendMode)
+        assertEquals(setOf("com.z"), matured.updatedPolicy.suspendedPackages)
+        assertTrue(matured.updatedPolicy.pendingChanges.isEmpty())
+    }
+
+    @Test
+    fun `LOCKED_IN schedule runs independently, re-anchors on reboot, and contributes to nextTransitionEpochMs`() {
+        val midnight = zdt(2026, 12, 15, 0, 0).toInstant().toEpochMilli()
+        val sixAm = zdt(2026, 12, 15, 6, 0).toInstant().toEpochMilli()
+        val clock0 = ClockSnapshot(midnight, 10_000L, 1, utc)
+        val bed = Schedule(
+            id = "bed",
+            name = "Bedtime",
+            enabled = true,
+            daysOfWeek = setOf(1, 2, 3, 4, 5, 6, 7),
+            startMin = 22 * 60,
+            endMin = 6 * 60
+        )
+        val policy = NetLockPolicy(
+            delayMinutes = 60,
+            schedules = listOf(bed),
+            pendingChanges = listOf(
+                PendingChange(
+                    id = "lock-1",
+                    summary = "Disable Bedtime",
+                    createdAtMs = midnight,
+                    status = PendingStatus.LOCKED_IN,
+                    startedAtMs = midnight,
+                    effectiveAtMs = sixAm,
+                    durationMs = sixAm - midnight,
+                    createdAtElapsedMs = 10_000L,
+                    bootCount = 1,
+                    action = PendingAction.DisableSchedule("bed"),
+                    dedupKey = "schedule:bed"
+                ),
+                PendingChange(
+                    id = "lan-1",
+                    summary = "LAN → On",
+                    createdAtMs = midnight + 1_000L,
+                    status = PendingStatus.QUEUED,
+                    action = PendingAction.LoosenLan(true),
+                    dedupKey = "lan"
+                )
+            )
+        )
+
+        // syncQueueHead promotes lan-1 to ACTIVE while keeping lock-1 LOCKED_IN
+        val eval0 = PolicyEvaluator.evaluate(policy, clock0)
+        assertEquals(PendingStatus.LOCKED_IN, eval0.updatedPolicy.pendingChanges[0].status)
+        assertEquals(PendingStatus.ACTIVE, eval0.updatedPolicy.pendingChanges[1].status)
+        assertEquals(midnight + 60 * 60_000L, eval0.nextTransitionEpochMs)
+
+        // Reboot at 01:00: lan-1 matures and lock-1 re-anchors to bootCount = 2
+        val oneAm = midnight + 60 * 60_000L
+        val eval1 = PolicyEvaluator.evaluate(eval0.updatedPolicy, ClockSnapshot(oneAm, 5_000L, 2, utc))
+        assertTrue(eval1.updatedPolicy.allowLan)
+        assertTrue(eval1.updatedPolicy.schedules[0].enabled)
+        assertEquals(1, eval1.updatedPolicy.pendingChanges.size)
+        val lockAfterReboot = eval1.updatedPolicy.pendingChanges[0]
+        assertEquals(PendingStatus.LOCKED_IN, lockAfterReboot.status)
+        assertEquals(2, lockAfterReboot.bootCount)
+        assertEquals(5 * 60 * 60_000L, lockAfterReboot.durationMs)
+        assertEquals(sixAm, eval1.nextTransitionEpochMs)
+
+        // At 06:00: lock-1 matures and disables Bedtime
+        val eval2 = PolicyEvaluator.evaluate(eval1.updatedPolicy, ClockSnapshot(sixAm, 5_000L + 5 * 60 * 60_000L, 2, utc))
+        assertFalse(eval2.updatedPolicy.schedules[0].enabled)
+        assertTrue(eval2.updatedPolicy.pendingChanges.isEmpty())
     }
 }

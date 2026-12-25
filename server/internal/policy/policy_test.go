@@ -459,3 +459,58 @@ func TestLanZeroDelayAuditMessageAndMixedAppsAuditEvents(t *testing.T) {
 		t.Fatalf("expected [applied, queued] audit events, got %+v", appsOut.Events)
 	}
 }
+
+func TestLockedInScheduleDoesNotBlockFIFOAndMixedHardeningSplits(t *testing.T) {
+	state := model.NewServerState("America/Vancouver")
+	g := state.Groups[model.DefaultGroupId]
+	g.Policy.DelayMinutes = 60
+	g.Policy.Schedules["bed"] = model.Schedule{
+		Id: "bed", Name: "Bedtime", Enabled: true,
+		DaysOfWeek: []int{1, 2, 3, 4, 5, 6, 7}, StartMin: 22 * 60, EndMin: 6 * 60,
+		BlockAllInternet: true,
+	}
+
+	// 00:00 Tue: disabling bedtime is lock-in-dominated (6h > 60m) -> LOCKED_IN, must NOT block FIFO.
+	midnight := vancouverTime(t, 2026, 12, 15, 0, 0).UnixMilli()
+	sixAm := vancouverTime(t, 2026, 12, 15, 6, 0).UnixMilli()
+	dis, err := RequestScheduleDisable(state, g, "bed", "cli@localhost", midnight)
+	if err != nil || dis.Status != "queued" || dis.Pending == nil {
+		t.Fatalf("expected locked-in disable, got %+v err=%v", dis, err)
+	}
+	if dis.Pending.Status != model.PendingStatusLockedIn || *dis.Pending.EffectiveAtMs != sixAm {
+		t.Fatalf("expected LOCKED_IN at 06:00, got status=%s eff=%v", dis.Pending.Status, dis.Pending.EffectiveAtMs)
+	}
+
+	// Subsequent unrelated loosening (allow LAN) immediately becomes ACTIVE FIFO head (60m).
+	lanOut := RequestLanChange(state, g, true, "cli@localhost", midnight+60_000)
+	if lanOut.Status != "queued" || lanOut.Pending == nil || lanOut.Pending.Status != model.PendingStatusActive {
+		t.Fatalf("expected LAN to become ACTIVE without waiting for LOCKED_IN schedule, got %+v", lanOut.Pending)
+	}
+
+	// At 01:01: LAN matures while bedtime remains enabled and LOCKED_IN until 06:00.
+	MatureGroup(state, g, midnight+61*60_000)
+	if !g.Policy.AllowLan || !g.Policy.Schedules["bed"].Enabled {
+		t.Fatalf("expected LAN matured and bed still enabled at 01:01")
+	}
+	if len(g.PendingQueue) != 1 || g.PendingQueue[0].Status != model.PendingStatusLockedIn {
+		t.Fatalf("expected only LOCKED_IN bed item left, got %+v", g.PendingQueue)
+	}
+
+	// Delay-dominated active schedule disable (05:30 with 60m delay vs 06:00 end) stays ACTIVE in FIFO.
+	CancelPending(g, dis.Pending.Id, midnight+61*60_000)
+	fiveThirty := vancouverTime(t, 2026, 12, 15, 5, 30).UnixMilli()
+	disLate, err := RequestScheduleDisable(state, g, "bed", "cli@localhost", fiveThirty)
+	if err != nil || disLate.Pending == nil || disLate.Pending.Status != model.PendingStatusActive {
+		t.Fatalf("expected delay-dominated active schedule to be ACTIVE in FIFO, got %+v err=%v", disLate.Pending, err)
+	}
+
+	// Mixed hardening edit applies tightenings immediately (with applied audit event) and queues loosening.
+	g.Policy.Hardening = model.Hardening{BlockSafeBoot: true, BlockDebugging: false}
+	hOut := RequestHardeningChange(state, g, model.Hardening{BlockSafeBoot: false, BlockDebugging: true}, "cli@localhost", fiveThirty+1000)
+	if hOut.Status != "queued" || !g.Policy.Hardening.BlockDebugging || !g.Policy.Hardening.BlockSafeBoot {
+		t.Fatalf("expected mixed hardening split (debug=true now, safeBoot still true), got %+v h=%+v", hOut, g.Policy.Hardening)
+	}
+	if len(hOut.Events) != 2 || hOut.Events[0].Outcome != "applied" || hOut.Events[1].Outcome != "queued" {
+		t.Fatalf("expected [applied, queued] events for mixed hardening, got %+v", hOut.Events)
+	}
+}

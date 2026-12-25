@@ -8,6 +8,7 @@ import (
 	"netlock/server/internal/model"
 	"sort"
 	"strings"
+	"time"
 )
 
 const (
@@ -58,7 +59,7 @@ func IsScheduleSuperset(old, updated model.Schedule) bool {
 	if old.BlockAllInternet && !updated.BlockAllInternet {
 		return false
 	}
-	if old.BlockAllInternet && !old.AllowEssentialApps && updated.AllowEssentialApps {
+	if (old.BlockAllInternet || old.SuspendNonEssential) && !old.AllowEssentialApps && updated.AllowEssentialApps {
 		return false
 	}
 	if old.SuspendNonEssential && !updated.SuspendNonEssential {
@@ -274,14 +275,31 @@ func enqueueOrUpdate(
 		// Update payload in place without resetting countdown or jumping FIFO position.
 		group.PendingQueue[i].Summary = summary
 		group.PendingQueue[i].Action = action
-		if i == 0 && group.PendingQueue[i].EffectiveAtMs != nil {
-			updatedEff := EffectiveAtMs(group, &group.PendingQueue[i], nowMs)
-			if updatedEff > *group.PendingQueue[i].EffectiveAtMs {
-				group.PendingQueue[i].EffectiveAtMs = &updatedEff
+		if (group.PendingQueue[i].Status == model.PendingStatusActive || group.PendingQueue[i].Status == model.PendingStatusLockedIn) &&
+			group.PendingQueue[i].EffectiveAtMs != nil {
+			loc := LoadGroupLocation(group.Timezone)
+			lockInEnd := activeLockInEndMs(group, action, time.UnixMilli(nowMs).In(loc))
+			if lockInEnd > *group.PendingQueue[i].EffectiveAtMs {
+				group.PendingQueue[i].EffectiveAtMs = &lockInEnd
+			}
+		} else if group.PendingQueue[i].Status == model.PendingStatusQueued {
+			if lockInEnd, dominated := isLockInDominated(group, action, nowMs); dominated {
+				start := nowMs
+				eff := lockInEnd
+				group.PendingQueue[i].Status = model.PendingStatusLockedIn
+				group.PendingQueue[i].StartedAtMs = &start
+				group.PendingQueue[i].EffectiveAtMs = &eff
 			}
 		}
+		targetId := group.PendingQueue[i].Id
 		SyncQueueHead(group, nowMs)
-		itemCopy := group.PendingQueue[i]
+		itemCopy := group.PendingQueue[0]
+		for j := range group.PendingQueue {
+			if group.PendingQueue[j].Id == targetId {
+				itemCopy = group.PendingQueue[j]
+				break
+			}
+		}
 		return Outcome{
 			Status:  "queued",
 			Message: "Updated queued change: " + summary,
@@ -305,9 +323,22 @@ func enqueueOrUpdate(
 		CreatedAtMs: nowMs,
 		Action:      action,
 	}
+	if lockInEnd, dominated := isLockInDominated(group, action, nowMs); dominated {
+		start := nowMs
+		eff := lockInEnd
+		item.Status = model.PendingStatusLockedIn
+		item.StartedAtMs = &start
+		item.EffectiveAtMs = &eff
+	}
 	group.PendingQueue = append(group.PendingQueue, item)
 	SyncQueueHead(group, nowMs)
 	stored := group.PendingQueue[len(group.PendingQueue)-1]
+	for j := range group.PendingQueue {
+		if group.PendingQueue[j].Id == item.Id {
+			stored = group.PendingQueue[j]
+			break
+		}
+	}
 
 	return Outcome{
 		Status:  "queued",
@@ -379,7 +410,7 @@ func RequestDelayChange(state *model.ServerState, group *model.Group, newDelay i
 		return applyImmediate(state, group, actor, "delay_set", "delay", msg, nowMs), nil
 	}
 
-	summary := fmt.Sprintf("Reduce delay %dm -> %dm", oldDelay, newDelay)
+	summary := fmt.Sprintf("Delay → %dm", newDelay)
 	action := model.PendingAction{Type: model.ActionDecreaseDelay, NewDelayMinutes: &newDelay}
 	return enqueueOrUpdate(group, actor, "delay_set", "delay", summary, action, nowMs), nil
 }
@@ -423,7 +454,7 @@ func RequestScheduleUpsert(state *model.ServerState, group *model.Group, raw mod
 		return applyImmediate(state, group, actor, verb, "schedule:"+s.Id, "Saved schedule "+s.Name, nowMs), nil
 	}
 
-	summary := fmt.Sprintf("Loosen schedule '%s'", s.Name)
+	summary := "Edit " + s.Name
 	return enqueueOrUpdate(group, actor, "schedule_loosen", "schedule:"+s.Id, summary, action, nowMs), nil
 }
 
@@ -445,7 +476,7 @@ func RequestScheduleDisable(state *model.ServerState, group *model.Group, schedI
 		return applyImmediate(state, group, actor, "schedule_disable", "schedule:"+schedId, "Disabled schedule "+sched.Name, nowMs), nil
 	}
 
-	summary := fmt.Sprintf("Disable schedule '%s'", sched.Name)
+	summary := "Disable " + sched.Name
 	return enqueueOrUpdate(group, actor, "schedule_disable", "schedule:"+schedId, summary, action, nowMs), nil
 }
 
@@ -462,22 +493,65 @@ func RequestScheduleDelete(state *model.ServerState, group *model.Group, schedId
 		return applyImmediate(state, group, actor, "schedule_delete", "schedule:"+schedId, "Deleted schedule "+sched.Name, nowMs), nil
 	}
 
-	summary := fmt.Sprintf("Delete schedule '%s'", sched.Name)
+	summary := "Delete " + sched.Name
 	return enqueueOrUpdate(group, actor, "schedule_delete", "schedule:"+schedId, summary, action, nowMs), nil
 }
 
 func RequestHardeningChange(state *model.ServerState, group *model.Group, updated model.Hardening, actor string, nowMs int64) Outcome {
-	if group.Policy.Hardening == updated {
+	old := group.Policy.Hardening
+	if old == updated {
 		return Outcome{Status: "unchanged", Message: "Hardening unchanged"}
 	}
-	if IsHardeningTighteningOrEqual(group.Policy.Hardening, updated) || group.Policy.DelayMinutes == 0 {
+
+	// Split mixed edits: apply any newly enabled flags immediately, queue only loosenings.
+	tightenedNow := model.Hardening{
+		LockVpn:           old.LockVpn || updated.LockVpn,
+		LockPrivateDns:    old.LockPrivateDns || updated.LockPrivateDns,
+		LockDateTime:      old.LockDateTime || updated.LockDateTime,
+		BlockSafeBoot:     old.BlockSafeBoot || updated.BlockSafeBoot,
+		BlockAddUser:      old.BlockAddUser || updated.BlockAddUser,
+		BlockDebugging:    old.BlockDebugging || updated.BlockDebugging,
+		BlockFactoryReset: old.BlockFactoryReset || updated.BlockFactoryReset,
+	}
+
+	if tightenedNow == updated || group.Policy.DelayMinutes == 0 {
 		group.Policy.Hardening = updated
 		return applyImmediate(state, group, actor, "hardening_set", "hardening", "Updated hardening", nowMs)
 	}
 
+	var immediateEvents []model.AuditEvent
+	if tightenedNow != old {
+		group.Policy.Hardening = tightenedNow
+		group.Revision++
+		state.Revision++
+		immediateEvents = append(immediateEvents, model.AuditEvent{
+			TimestampMs: nowMs,
+			Actor:       actor,
+			GroupId:     group.Id,
+			Action:      "hardening_set",
+			Outcome:     "applied",
+			Detail:      "Tightened hardening settings immediately",
+		})
+	}
+
 	hCopy := updated
 	action := model.PendingAction{Type: model.ActionLoosenHardening, UpdatedHardening: &hCopy}
-	return enqueueOrUpdate(group, actor, "hardening_set", "hardening", "Loosen hardening settings", action, nowMs)
+	out := enqueueOrUpdate(group, actor, "hardening_set", "hardening", "Locks", action, nowMs)
+	out.Events = append(immediateEvents, out.Events...)
+	return out
+}
+
+func describeDns(cfg model.DnsConfig) string {
+	switch cfg.Mode {
+	case model.DnsSystemDefault:
+		return "Default"
+	case model.DnsOff:
+		return "Off"
+	case model.DnsLockedHost:
+		return cfg.Hostname
+	default:
+		return string(cfg.Mode)
+	}
 }
 
 func RequestDnsChange(state *model.ServerState, group *model.Group, raw model.DnsConfig, actor string, nowMs int64) (Outcome, error) {
@@ -503,7 +577,7 @@ func RequestDnsChange(state *model.ServerState, group *model.Group, raw model.Dn
 	}
 
 	dCopy := cfg
-	summary := fmt.Sprintf("Change DNS %s -> %s", group.Policy.Dns.Mode, cfg.Mode)
+	summary := fmt.Sprintf("DNS → %s", describeDns(cfg))
 	action := model.PendingAction{Type: model.ActionLoosenDns, UpdatedDns: &dCopy}
 	return enqueueOrUpdate(group, actor, "dns_set", "dns", summary, action, nowMs), nil
 }
@@ -570,7 +644,7 @@ func RequestAllowedAppsChange(state *model.ServerState, group *model.Group, mode
 		})
 	}
 
-	summary := fmt.Sprintf("Allow new essential internet app(s) (%d total)", len(target))
+	summary := "Essential"
 	action := model.PendingAction{Type: model.ActionLoosenAllowedApps, UpdatedPackages: target}
 	out := enqueueOrUpdate(group, actor, "apps_set", "allowed_apps", summary, action, nowMs)
 	out.Events = append(immediateEvents, out.Events...)
@@ -592,7 +666,7 @@ func RequestLanChange(state *model.ServerState, group *model.Group, allowLan boo
 
 	val := true
 	action := model.PendingAction{Type: model.ActionLoosenLan, AllowLan: &val}
-	return enqueueOrUpdate(group, actor, "lan_set", "lan", "Allow local network (LAN) during internet locks", action, nowMs)
+	return enqueueOrUpdate(group, actor, "lan_set", "lan", "LAN → On", action, nowMs)
 }
 
 func RequestDeviceGroupMove(state *model.ServerState, dev *model.Device, targetGroupId, actor string, nowMs int64) (Outcome, error) {
@@ -661,7 +735,7 @@ func RequestDeviceGroupMove(state *model.ServerState, dev *model.Device, targetG
 		return Outcome{Status: "applied", Message: msg, Events: events}, nil
 	}
 
-	summary := fmt.Sprintf("Move device '%s' (%s -> %s)", dev.Name, current.Id, targetGroupId)
+	summary := fmt.Sprintf("Move %s → %s", dev.Name, targetGroupId)
 	return enqueueOrUpdate(current, actor, "device_assign", dedupKey, summary, action, nowMs), nil
 }
 

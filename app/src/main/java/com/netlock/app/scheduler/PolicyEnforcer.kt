@@ -70,14 +70,18 @@ object PolicyEnforcer {
 
                 syncVpnService(appContext, eval.blockAllInternet)
 
-                val desiredSuspended = if (eval.suspendNonEssential) {
-                    eval.desiredSuspendedPackages +
-                        ProtectedPackages.getNonEssentialSuspendablePackages(
-                            appContext,
-                            eval.effectiveEssentialPackages
+                val desiredSuspended = buildSet {
+                    addAll(eval.desiredSuspendedPackages)
+                    if (eval.suspendAllUserApps) {
+                        addAll(ProtectedPackages.getNonEssentialSuspendablePackages(appContext, emptySet()))
+                    } else if (eval.suspendNonEssential) {
+                        addAll(
+                            ProtectedPackages.getNonEssentialSuspendablePackages(
+                                appContext,
+                                eval.effectiveEssentialPackages
+                            )
                         )
-                } else {
-                    eval.desiredSuspendedPackages
+                    }
                 }
 
                 val actualSuspended = dpc.syncSuspendedPackages(

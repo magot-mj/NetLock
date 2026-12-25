@@ -291,7 +291,33 @@ func TestCLIQueuedSecondItemPrintsPendingId(t *testing.T) {
 	}
 
 	code, out2, errOut := execCLI(t, ts.URL, "lan", "set", "on")
-	if code != 0 || !strings.Contains(out2, "id=p-") || !strings.Contains(out2, "effective=paused") {
+	if code != 0 || !strings.Contains(out2, "id=p-") || !strings.Contains(out2, "effective=queued") {
 		t.Fatalf("queued #2 code=%d out=%q err=%q", code, out2, errOut)
+	}
+}
+
+func TestCLIScheduleAddDefaultsEssentialTrue(t *testing.T) {
+	ts := startTestHTTPServer(t)
+
+	code, _, errOut := execCLI(
+		t, ts.URL,
+		"schedule", "add",
+		"--id", "def",
+		"--name", "DefaultEss",
+		"--days", "daily",
+		"--start", "09:00",
+		"--end", "10:00",
+	)
+	if code != 0 {
+		t.Fatalf("schedule add code=%d err=%q", code, errOut)
+	}
+
+	_, rawGrp, _ := execCLI(t, ts.URL, "--json", "group", "show", "default")
+	var grp model.Group
+	if err := json.Unmarshal([]byte(rawGrp), &grp); err != nil {
+		t.Fatalf("unmarshal group: %v", err)
+	}
+	if !grp.Policy.Schedules["def"].AllowEssentialApps {
+		t.Fatalf("expected AllowEssentialApps to default to true when --essential is omitted")
 	}
 }

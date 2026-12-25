@@ -22,8 +22,9 @@ const (
 type PendingStatus string
 
 const (
-	PendingStatusActive PendingStatus = "ACTIVE"
-	PendingStatusQueued PendingStatus = "QUEUED"
+	PendingStatusActive   PendingStatus = "ACTIVE"
+	PendingStatusQueued   PendingStatus = "QUEUED"
+	PendingStatusLockedIn PendingStatus = "LOCKED_IN"
 )
 
 type Hardening struct {

@@ -25,6 +25,7 @@ import com.netlock.app.model.PendingChange
 import com.netlock.app.model.PendingStatus
 import com.netlock.app.model.Schedule
 import com.netlock.app.model.ServerPendingItem
+import com.netlock.app.model.SuspendMode
 import com.netlock.app.scheduler.PolicyEnforcer
 import com.netlock.app.sync.SyncManager
 import com.netlock.app.sync.SyncRunResult
@@ -42,6 +43,11 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.time.Instant
+import java.time.ZoneId
+import java.time.ZonedDateTime
+import java.time.format.TextStyle
+import java.util.Locale
 
 data class InstalledAppItem(
     val packageName: String,
@@ -292,6 +298,12 @@ class NetLockViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun updateSuspendPolicy(mode: SuspendMode, packages: Set<String>) {
+        applyMutation { policy, clock ->
+            DelayClassifier.requestSuspendPolicyChange(policy, mode, packages, clock)
+        }
+    }
+
     fun cancelPendingChange(changeId: String) {
         applyMutation { policy, clock ->
             DelayClassifier.cancelPendingChange(policy, changeId, clock)
@@ -414,12 +426,12 @@ class NetLockViewModel(application: Application) : AndroidViewModel(application)
                 is MutationOutcome.QueuedWithDelay -> {
                     PolicyEnforcer.reconcile(appContext)
                     _diagnostics.value = readDiagnostics()
-                    val queueLabel = if (outcome.change.status == PendingStatus.ACTIVE) {
-                        "Queued (${DelayClassifier.formatMinutes(capturedDelayMinutes)} delay)"
+                    val msg = if (outcome.change.status == PendingStatus.LOCKED_IN && outcome.change.effectiveAtMs != null) {
+                        "${formatEffectiveTime(outcome.change.effectiveAtMs, clock.zoneId, clock.epochMs)} · ${outcome.change.summary}"
                     } else {
-                        "Queued behind active item"
+                        "Queued · ${outcome.change.summary}"
                     }
-                    _snackbarEvents.tryEmit("$queueLabel: ${outcome.change.summary}")
+                    _snackbarEvents.tryEmit(msg)
                 }
 
                 is MutationOutcome.Rejected -> {
@@ -512,6 +524,17 @@ class NetLockViewModel(application: Application) : AndroidViewModel(application)
             val minutes = (totalSeconds % 3600) / 60
             val seconds = totalSeconds % 60
             return "%02d:%02d:%02d".format(hours, minutes, seconds)
+        }
+
+        fun formatEffectiveTime(effectiveAtMs: Long, zoneId: ZoneId, nowEpochMs: Long): String {
+            val effZdt = ZonedDateTime.ofInstant(Instant.ofEpochMilli(effectiveAtMs), zoneId)
+            val nowZdt = ZonedDateTime.ofInstant(Instant.ofEpochMilli(nowEpochMs), zoneId)
+            return if (effZdt.toLocalDate() == nowZdt.toLocalDate()) {
+                "%02d:%02d".format(effZdt.hour, effZdt.minute)
+            } else {
+                val day = effZdt.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.US)
+                "$day %02d:%02d".format(effZdt.hour, effZdt.minute)
+            }
         }
     }
 }

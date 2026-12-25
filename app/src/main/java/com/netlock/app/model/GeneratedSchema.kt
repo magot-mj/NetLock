@@ -21,7 +21,8 @@ enum class DnsMode {
 @Serializable
 enum class PendingStatus {
     ACTIVE,
-    QUEUED
+    QUEUED,
+    LOCKED_IN
 }
 
 @Serializable

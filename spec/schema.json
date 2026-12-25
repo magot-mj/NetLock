@@ -52,7 +52,8 @@
       "name": "PendingStatus",
       "values": [
         { "goName": "PendingStatusActive", "value": "ACTIVE" },
-        { "goName": "PendingStatusQueued", "value": "QUEUED" }
+        { "goName": "PendingStatusQueued", "value": "QUEUED" },
+        { "goName": "PendingStatusLockedIn", "value": "LOCKED_IN" }
       ]
     }
   ],
