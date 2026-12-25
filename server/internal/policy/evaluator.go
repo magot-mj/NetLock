@@ -2,6 +2,7 @@ package policy
 
 import (
 	"netlock/server/internal/model"
+	"sort"
 	"time"
 )
 
@@ -38,15 +39,24 @@ func ActiveWindowEnd(s model.Schedule, now time.Time) (time.Time, bool) {
 	if !s.Enabled || len(s.DaysOfWeek) == 0 {
 		return time.Time{}, false
 	}
+	if s.ExpiresAtMs > 0 && now.UnixMilli() >= s.ExpiresAtMs {
+		return time.Time{}, false
+	}
 
+	var end time.Time
+	var active bool
 	switch {
 	case s.StartMin == s.EndMin:
-		return active24HourEnd(s, now)
+		end, active = active24HourEnd(s, now)
 	case s.StartMin < s.EndMin:
-		return activeSameDayEnd(s, now)
+		end, active = activeSameDayEnd(s, now)
 	default:
-		return activeOvernightEnd(s, now)
+		end, active = activeOvernightEnd(s, now)
 	}
+	if active && !end.IsZero() && s.ExpiresAtMs > 0 && s.ExpiresAtMs < end.UnixMilli() {
+		end = time.UnixMilli(s.ExpiresAtMs).In(now.Location())
+	}
+	return end, active
 }
 
 func active24HourEnd(s model.Schedule, now time.Time) (time.Time, bool) {
@@ -143,6 +153,12 @@ func activeLockInEndMs(group *model.Group, action model.PendingAction, now time.
 	}
 }
 
+func hasActiveLockIn(group *model.Group, action model.PendingAction, nowMs int64) bool {
+	loc := LoadGroupLocation(group.Timezone)
+	now := time.UnixMilli(nowMs).In(loc)
+	return activeLockInEndMs(group, action, now) > nowMs
+}
+
 func targetScheduleId(action model.PendingAction) string {
 	if action.ScheduleId != nil {
 		return *action.ScheduleId
@@ -185,9 +201,40 @@ func SyncQueueHead(group *model.Group, nowMs int64) bool {
 	return changed
 }
 
-// MatureGroup applies matured FIFO head items in order and starts the next item's countdown.
-func MatureGroup(state *model.ServerState, group *model.Group, nowMs int64) []model.AuditEvent {
+func expireSchedules(state *model.ServerState, group *model.Group, nowMs int64) []model.AuditEvent {
+	ids := make([]string, 0, len(group.Policy.Schedules))
+	for id := range group.Policy.Schedules {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+
 	var events []model.AuditEvent
+	for _, id := range ids {
+		sched := group.Policy.Schedules[id]
+		if !sched.Enabled || sched.ExpiresAtMs <= 0 || nowMs < sched.ExpiresAtMs {
+			continue
+		}
+		sched.Enabled = false
+		sched.UpdatedAtMs = nowMs
+		group.Policy.Schedules[id] = sched
+		group.Revision++
+		state.Revision++
+		events = append(events, model.AuditEvent{
+			TimestampMs: nowMs,
+			Actor:       "system:expiry",
+			GroupId:     group.Id,
+			Action:      "schedule_expire",
+			Outcome:     "applied",
+			Detail:      "Expired schedule " + sched.Name,
+		})
+	}
+	return events
+}
+
+// MatureGroup expires elapsed schedules, applies matured FIFO head items in order,
+// and starts the next item's countdown.
+func MatureGroup(state *model.ServerState, group *model.Group, nowMs int64) []model.AuditEvent {
+	events := expireSchedules(state, group, nowMs)
 
 	for len(group.PendingQueue) > 0 {
 		SyncQueueHead(group, nowMs)

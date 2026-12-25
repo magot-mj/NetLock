@@ -236,8 +236,8 @@ func runDelay(c *Client, args []string, asJSON bool, out io.Writer) error {
 		return usageErrorf("usage: netlock ctl delay set <minutes> [--group default]")
 	}
 	mins, err := strconv.Atoi(pos[0])
-	if err != nil || mins < 0 {
-		return usageErrorf("minutes must be a non-negative integer")
+	if err != nil || mins < model.MinDelayMinutes || mins > model.MaxDelayMinutes {
+		return usageErrorf("minutes must be an integer between %d and %d (24 hours)", model.MinDelayMinutes, model.MaxDelayMinutes)
 	}
 	path := "/v2/admin/groups/" + url.PathEscape(*group) + "/delay"
 	var res model.MutationResult
@@ -421,9 +421,9 @@ func runSchedule(c *Client, args []string, asJSON bool, out io.Writer) error {
 		sort.Strings(ids)
 		for _, id := range ids {
 			s := grp.Policy.Schedules[id]
-			fmt.Fprintf(out, "%-12s  name=%q  enabled=%v  %02d:%02d-%02d:%02d  days=%v  internet=%v  essential=%v  apps=%d\n",
+			fmt.Fprintf(out, "%-12s  name=%q  enabled=%v  %02d:%02d-%02d:%02d  days=%v  internet=%v  essential=%v  suspend=%v  apps=%d  expires=%s\n",
 				s.Id, s.Name, s.Enabled, s.StartMin/60, s.StartMin%60, s.EndMin/60, s.EndMin%60,
-				s.DaysOfWeek, s.BlockAllInternet, s.AllowEssentialApps, len(s.BlockedPackages))
+				s.DaysOfWeek, s.BlockAllInternet, s.AllowEssentialApps, s.SuspendNonEssential, len(s.BlockedPackages), formatDateMs(s.ExpiresAtMs))
 		}
 		return nil
 
@@ -437,41 +437,123 @@ func runSchedule(c *Client, args []string, asJSON bool, out io.Writer) error {
 		endRaw := fs.String("end", "", "End time HH:MM")
 		internet := fs.Bool("internet", true, "Block whole internet")
 		essential := fs.Bool("essential", false, "Allow essential apps during internet block")
+		suspendOthers := fs.Bool("suspend-others", false, "Suspend all non-essential apps while active")
 		appsRaw := fs.String("apps", "", "Comma-separated blocked package names")
 		enabled := fs.Bool("enabled", true, "Schedule enabled")
-		if _, err := parseFlagsInterspersed(fs, args[1:]); err != nil {
-			return err
-		}
-		if strings.TrimSpace(*id) == "" || strings.TrimSpace(*name) == "" {
-			return usageErrorf("--id and --name are required")
-		}
-		days, err := parseDays(*daysRaw)
+		expiresDays := fs.Int("expires-days", model.DefaultScheduleExpiryDays, "Expiry duration in days (1..90)")
+		pos, err := parseFlagsInterspersed(fs, args[1:])
 		if err != nil {
 			return err
 		}
-		startMin, err := parseHHMM(*startRaw)
-		if err != nil {
-			return err
+		visited := map[string]bool{}
+		fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
+		if visited["expires-days"] && (*expiresDays < 1 || *expiresDays > model.MaxScheduleExpiryDays) {
+			return usageErrorf("--expires-days must be between 1 and %d", model.MaxScheduleExpiryDays)
 		}
-		endMin, err := parseHHMM(*endRaw)
-		if err != nil {
-			return err
+
+		var sched model.Schedule
+		if sub == "edit" {
+			schedId := strings.TrimSpace(*id)
+			if schedId == "" && len(pos) == 1 {
+				schedId = strings.TrimSpace(pos[0])
+			}
+			if schedId == "" {
+				return usageErrorf("--id (or positional schedule id) is required for edit")
+			}
+			var grp model.Group
+			if err := c.GetJSON("/v2/admin/groups/"+url.PathEscape(*group), &grp); err != nil {
+				return err
+			}
+			existing, ok := grp.Policy.Schedules[schedId]
+			if !ok {
+				return fmt.Errorf("schedule %q not found in group %q", schedId, *group)
+			}
+			sched = existing
+			if visited["name"] {
+				sched.Name = strings.TrimSpace(*name)
+			}
+			if visited["days"] {
+				days, err := parseDays(*daysRaw)
+				if err != nil {
+					return err
+				}
+				sched.DaysOfWeek = days
+			}
+			if visited["start"] {
+				startMin, err := parseHHMM(*startRaw)
+				if err != nil {
+					return err
+				}
+				sched.StartMin = startMin
+			}
+			if visited["end"] {
+				endMin, err := parseHHMM(*endRaw)
+				if err != nil {
+					return err
+				}
+				sched.EndMin = endMin
+			}
+			if visited["internet"] {
+				sched.BlockAllInternet = *internet
+			}
+			if visited["essential"] {
+				sched.AllowEssentialApps = *essential
+			}
+			if visited["suspend-others"] {
+				sched.SuspendNonEssential = *suspendOthers
+			}
+			if visited["apps"] {
+				if strings.TrimSpace(*appsRaw) == "" {
+					sched.BlockedPackages = []string{}
+				} else {
+					sched.BlockedPackages = strings.Split(*appsRaw, ",")
+				}
+			}
+			if visited["enabled"] {
+				sched.Enabled = *enabled
+			}
+			if visited["expires-days"] {
+				sched.ExpiresAtMs = time.Now().UnixMilli() + int64(*expiresDays)*model.DayMs
+			}
+		} else {
+			if strings.TrimSpace(*id) == "" || strings.TrimSpace(*name) == "" {
+				return usageErrorf("--id and --name are required")
+			}
+			days, err := parseDays(*daysRaw)
+			if err != nil {
+				return err
+			}
+			startMin, err := parseHHMM(*startRaw)
+			if err != nil {
+				return err
+			}
+			endMin, err := parseHHMM(*endRaw)
+			if err != nil {
+				return err
+			}
+			var blocked []string
+			if strings.TrimSpace(*appsRaw) != "" {
+				blocked = strings.Split(*appsRaw, ",")
+			}
+			var expMs int64
+			if visited["expires-days"] {
+				expMs = time.Now().UnixMilli() + int64(*expiresDays)*model.DayMs
+			}
+			sched = model.Schedule{
+				Id:                  strings.TrimSpace(*id),
+				Name:                strings.TrimSpace(*name),
+				Enabled:             *enabled,
+				DaysOfWeek:          days,
+				StartMin:            startMin,
+				EndMin:              endMin,
+				BlockAllInternet:    *internet,
+				AllowEssentialApps:  *essential,
+				SuspendNonEssential: *suspendOthers,
+				BlockedPackages:     blocked,
+				ExpiresAtMs:         expMs,
+			}
 		}
-		var blocked []string
-		if strings.TrimSpace(*appsRaw) != "" {
-			blocked = strings.Split(*appsRaw, ",")
-		}
-		sched := model.Schedule{
-			Id:                 strings.TrimSpace(*id),
-			Name:               strings.TrimSpace(*name),
-			Enabled:            *enabled,
-			DaysOfWeek:         days,
-			StartMin:           startMin,
-			EndMin:             endMin,
-			BlockAllInternet:   *internet,
-			AllowEssentialApps: *essential,
-			BlockedPackages:    blocked,
-		}
+
 		path := "/v2/admin/groups/" + url.PathEscape(*group) + "/schedules/" + url.PathEscape(sched.Id)
 		var res model.MutationResult
 		if err := c.SendJSON(http.MethodPut, path, sched, &res); err != nil {
@@ -726,9 +808,13 @@ func printMutation(out io.Writer, asJSON bool, res model.MutationResult) error {
 	if asJSON {
 		return printJSON(out, res)
 	}
-	if res.Pending != nil && res.Pending.EffectiveAtMs != nil {
+	if res.Pending != nil {
+		eff := "paused"
+		if res.Pending.EffectiveAtMs != nil {
+			eff = formatMs(*res.Pending.EffectiveAtMs)
+		}
 		fmt.Fprintf(out, "[%s] %s (id=%s, effective=%s, rev=%d)\n",
-			res.Outcome, res.Message, res.Pending.Id, formatMs(*res.Pending.EffectiveAtMs), res.GroupRevision)
+			res.Outcome, res.Message, res.Pending.Id, eff, res.GroupRevision)
 		return nil
 	}
 	fmt.Fprintf(out, "[%s] %s (rev=%d)\n", res.Outcome, res.Message, res.GroupRevision)
@@ -740,6 +826,13 @@ func formatMs(ms int64) string {
 		return "-"
 	}
 	return time.UnixMilli(ms).Local().Format("2006-01-02 15:04:05")
+}
+
+func formatDateMs(ms int64) string {
+	if ms <= 0 {
+		return "-"
+	}
+	return time.UnixMilli(ms).Local().Format("2006-01-02")
 }
 
 func sortedGroupIds(m map[string]*model.Group) []string {

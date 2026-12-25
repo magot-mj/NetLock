@@ -97,8 +97,8 @@ func (s *Server) handleDeviceHeartbeat(w http.ResponseWriter, r *http.Request) {
 	}
 
 	dev, created := s.touchDeviceLocked(deviceId, deviceName, appVersion, nowMs)
-	if req.LastPulledRevision >= 0 {
-		dev.LastPulledRevision = req.LastPulledRevision
+	if req.LastPulledRevision != nil && *req.LastPulledRevision >= 0 {
+		dev.LastPulledRevision = *req.LastPulledRevision
 	}
 	grp := s.state.Groups[dev.GroupId]
 

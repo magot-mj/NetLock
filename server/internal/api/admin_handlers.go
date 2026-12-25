@@ -314,6 +314,9 @@ func (s *Server) handleEnableSchedule(w http.ResponseWriter, r *http.Request) {
 			return policy.Outcome{Status: "unchanged", Message: "Schedule already enabled"}, 0, nil
 		}
 		sched.Enabled = true
+		if sched.ExpiresAtMs <= nowMs {
+			sched.ExpiresAtMs = nowMs + model.DefaultScheduleExpiryMs
+		}
 		out, err := policy.RequestScheduleUpsert(s.state, grp, sched, actor, nowMs)
 		return out, http.StatusBadRequest, err
 	})

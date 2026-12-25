@@ -25,7 +25,7 @@ type DeviceHeartbeatRequest struct {
 	DeviceId           string `json:"deviceId"`
 	DeviceName         string `json:"deviceName"`
 	AppVersion         string `json:"appVersion"`
-	LastPulledRevision int64  `json:"lastPulledRevision"`
+	LastPulledRevision *int64 `json:"lastPulledRevision"`
 }
 
 type DeviceHeartbeatResponse struct {

@@ -12,6 +12,7 @@ import (
 	"netlock/server/internal/model"
 	"netlock/server/internal/policy"
 	"netlock/server/internal/store"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -126,6 +127,7 @@ func (s *Server) requireDevice(next http.HandlerFunc) http.HandlerFunc {
 
 func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		r = s.guard.WithResolvedPeer(r)
 		if status, err := s.guard.CheckAdmin(r); status != 0 {
 			writeError(w, status, err.Error())
 			return
@@ -213,7 +215,9 @@ func (s *Server) runMaturationLoop(ctx context.Context) {
 			return
 		case <-ticker.C:
 			s.mu.Lock()
-			_ = s.matureAndPersistLocked(s.nowFn())
+			if err := s.matureAndPersistLocked(s.nowFn()); err != nil {
+				fmt.Fprintln(os.Stderr, "netlock maturation error:", err)
+			}
 			s.mu.Unlock()
 		}
 	}
@@ -242,6 +246,9 @@ func (s *Server) matureAndPersistLocked(nowMs int64) error {
 
 func (s *Server) persistLocked(events []model.AuditEvent) error {
 	if err := s.store.SaveState(s.state); err != nil {
+		if reloaded, reloadErr := s.store.LoadState(s.defaultTZ); reloadErr == nil {
+			s.state = reloaded
+		}
 		return err
 	}
 	if len(events) > 0 {
@@ -252,18 +259,35 @@ func (s *Server) persistLocked(events []model.AuditEvent) error {
 	return nil
 }
 
+func clonePtr[T any](p *T) *T {
+	if p == nil {
+		return nil
+	}
+	cp := *p
+	return &cp
+}
+
 func clonePendingSlice(src []model.PendingChange) []model.PendingChange {
 	out := make([]model.PendingChange, len(src))
 	for i, item := range src {
+		item.StartedAtMs = clonePtr(item.StartedAtMs)
+		item.EffectiveAtMs = clonePtr(item.EffectiveAtMs)
+		item.Action.NewDelayMinutes = clonePtr(item.Action.NewDelayMinutes)
+		item.Action.ScheduleId = clonePtr(item.Action.ScheduleId)
 		if item.Action.UpdatedSchedule != nil {
 			schedCopy := item.Action.UpdatedSchedule.Clone()
 			item.Action.UpdatedSchedule = &schedCopy
 		}
+		item.Action.UpdatedHardening = clonePtr(item.Action.UpdatedHardening)
+		item.Action.UpdatedDns = clonePtr(item.Action.UpdatedDns)
 		if item.Action.UpdatedPackages != nil {
 			pkgs := make([]string, len(item.Action.UpdatedPackages))
 			copy(pkgs, item.Action.UpdatedPackages)
 			item.Action.UpdatedPackages = pkgs
 		}
+		item.Action.AllowLan = clonePtr(item.Action.AllowLan)
+		item.Action.DeviceId = clonePtr(item.Action.DeviceId)
+		item.Action.TargetGroupId = clonePtr(item.Action.TargetGroupId)
 		out[i] = item
 	}
 	return out

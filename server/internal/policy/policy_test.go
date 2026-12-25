@@ -264,3 +264,198 @@ func TestDnsStrictnessClassification(t *testing.T) {
 		})
 	}
 }
+
+func TestDelayCap24Hours(t *testing.T) {
+	state := model.NewServerState("America/Vancouver")
+	g := state.Groups[model.DefaultGroupId]
+	t0 := vancouverTime(t, 2026, 12, 14, 10, 0).UnixMilli()
+
+	if _, err := RequestDelayChange(state, g, -1, "cli@localhost", t0); err == nil {
+		t.Fatalf("expected negative delay to be rejected")
+	}
+	if _, err := RequestDelayChange(state, g, model.MaxDelayMinutes+1, "cli@localhost", t0); err == nil {
+		t.Fatalf("expected delay > 1440m to be rejected")
+	}
+	out, err := RequestDelayChange(state, g, model.MaxDelayMinutes, "cli@localhost", t0)
+	if err != nil || out.Status != "applied" || g.Policy.DelayMinutes != model.MaxDelayMinutes {
+		t.Fatalf("expected 1440m delay to apply, got out=%+v err=%v", out, err)
+	}
+}
+
+func TestScheduleExpiryBoundsTightenLoosenAndAutoExpire(t *testing.T) {
+	state := model.NewServerState("America/Vancouver")
+	g := state.Groups[model.DefaultGroupId]
+	g.Policy.DelayMinutes = 60
+	t0 := vancouverTime(t, 2026, 12, 14, 10, 0).UnixMilli()
+
+	base := model.Schedule{
+		Id: "study", Name: "Study", Enabled: true,
+		DaysOfWeek: []int{1, 2, 3, 4, 5}, StartMin: 9 * 60, EndMin: 12 * 60,
+		BlockAllInternet: true,
+	}
+
+	// Expiry > 90 days rejected.
+	tooLong := base.Clone()
+	tooLong.ExpiresAtMs = t0 + model.MaxScheduleExpiryMs + 1
+	if _, err := RequestScheduleUpsert(state, g, tooLong, "cli@localhost", t0); err == nil {
+		t.Fatalf("expected expiry > 90d to be rejected")
+	}
+
+	// Expiry <= now rejected.
+	past := base.Clone()
+	past.ExpiresAtMs = t0
+	if _, err := RequestScheduleUpsert(state, g, past, "cli@localhost", t0); err == nil {
+		t.Fatalf("expected expiry <= now to be rejected")
+	}
+
+	// Expiry == 0 defaults to +30d.
+	out, err := RequestScheduleUpsert(state, g, base, "cli@localhost", t0)
+	if err != nil || out.Status != "applied" {
+		t.Fatalf("expected add to apply, got %+v err=%v", out, err)
+	}
+	saved := g.Policy.Schedules["study"]
+	if saved.ExpiresAtMs != t0+model.DefaultScheduleExpiryMs {
+		t.Fatalf("default ExpiresAtMs = %d, want %d", saved.ExpiresAtMs, t0+model.DefaultScheduleExpiryMs)
+	}
+
+	// Extending expiry (+30d -> +60d) is tightening -> immediate.
+	extended := saved.Clone()
+	extended.ExpiresAtMs = t0 + 60*model.DayMs
+	extOut, err := RequestScheduleUpsert(state, g, extended, "cli@localhost", t0+1000)
+	if err != nil || extOut.Status != "applied" || g.Policy.Schedules["study"].ExpiresAtMs != extended.ExpiresAtMs {
+		t.Fatalf("expected expiry extension to apply immediately, got %+v err=%v", extOut, err)
+	}
+
+	// Shortening expiry (+60d -> +10d) is loosening -> queued.
+	shortened := extended.Clone()
+	shortened.ExpiresAtMs = t0 + 10*model.DayMs
+	shortOut, err := RequestScheduleUpsert(state, g, shortened, "cli@localhost", t0+2000)
+	if err != nil || shortOut.Status != "queued" {
+		t.Fatalf("expected expiry shortening to queue, got %+v err=%v", shortOut, err)
+	}
+	CancelPending(g, shortOut.Pending.Id, t0+2000)
+
+	// Advancing past ExpiresAtMs auto-disables schedule and emits schedule_expire audit event.
+	afterExpiry := extended.ExpiresAtMs + 1000
+	events := MatureGroup(state, g, afterExpiry)
+	if g.Policy.Schedules["study"].Enabled {
+		t.Fatalf("expected schedule to auto-disable after expiry")
+	}
+	if len(events) != 1 || events[0].Action != "schedule_expire" || events[0].Actor != "system:expiry" {
+		t.Fatalf("expected schedule_expire audit event, got %+v", events)
+	}
+	if _, active := ActiveWindowEnd(g.Policy.Schedules["study"], time.UnixMilli(afterExpiry)); active {
+		t.Fatalf("expired schedule should never report active")
+	}
+}
+
+func TestScheduleSuspendNonEssentialClassification(t *testing.T) {
+	state := model.NewServerState("America/Vancouver")
+	g := state.Groups[model.DefaultGroupId]
+	g.Policy.DelayMinutes = 60
+	t0 := vancouverTime(t, 2026, 12, 14, 14, 0).UnixMilli()
+
+	// Pure suspend-non-essential schedule (without blockAllInternet or blockedPackages) is valid.
+	sched := model.Schedule{
+		Id: "focus", Name: "Focus", Enabled: true,
+		DaysOfWeek: []int{1, 2, 3, 4, 5}, StartMin: 9 * 60, EndMin: 12 * 60,
+		BlockAllInternet: false, SuspendNonEssential: false,
+		BlockedPackages: []string{"com.twitter.android"},
+	}
+	if _, err := RequestScheduleUpsert(state, g, sched, "cli@localhost", t0); err != nil {
+		t.Fatalf("add failed: %v", err)
+	}
+
+	// false -> true is tightening -> immediate.
+	tighter := g.Policy.Schedules["focus"].Clone()
+	tighter.SuspendNonEssential = true
+	out, err := RequestScheduleUpsert(state, g, tighter, "cli@localhost", t0+1000)
+	if err != nil || out.Status != "applied" || !g.Policy.Schedules["focus"].SuspendNonEssential {
+		t.Fatalf("expected suspendNonEssential false->true immediate, got %+v err=%v", out, err)
+	}
+
+	// true -> false is loosening -> queued.
+	looser := g.Policy.Schedules["focus"].Clone()
+	looser.SuspendNonEssential = false
+	out2, err := RequestScheduleUpsert(state, g, looser, "cli@localhost", t0+2000)
+	if err != nil || out2.Status != "queued" {
+		t.Fatalf("expected suspendNonEssential true->false queued, got %+v err=%v", out2, err)
+	}
+
+	// Cross-group strictness check catches SuspendNonEssential loosening.
+	loosePolicy := g.Policy.Clone()
+	s := loosePolicy.Schedules["focus"]
+	s.SuspendNonEssential = false
+	loosePolicy.Schedules["focus"] = s
+	if IsGroupPolicyStricterOrEqual(loosePolicy, g.Policy) {
+		t.Fatalf("policy without SuspendNonEssential must not be stricter or equal")
+	}
+}
+
+func TestZeroDelayRespectsActiveLockInAndImmediateGroupMove(t *testing.T) {
+	state := model.NewServerState("America/Vancouver")
+	g := state.Groups[model.DefaultGroupId]
+	g.Policy.DelayMinutes = 0
+	g.Policy.Schedules["bed"] = model.Schedule{
+		Id: "bed", Name: "Bedtime", Enabled: true,
+		DaysOfWeek: []int{1, 2, 3, 4, 5, 6, 7}, StartMin: 22 * 60, EndMin: 6 * 60,
+		BlockAllInternet: true,
+	}
+
+	midnight := vancouverTime(t, 2026, 12, 15, 0, 0).UnixMilli()
+	sixAm := vancouverTime(t, 2026, 12, 15, 6, 0).UnixMilli()
+	noon := vancouverTime(t, 2026, 12, 15, 12, 0).UnixMilli()
+
+	// Active window at 00:00 still locks in disable even when delayMinutes == 0.
+	dis, err := RequestScheduleDisable(state, g, "bed", "cli@localhost", midnight)
+	if err != nil || dis.Status != "queued" || dis.Pending == nil || *dis.Pending.EffectiveAtMs != sixAm {
+		t.Fatalf("expected active lock-in until 06:00 at delay=0, got %+v err=%v", dis, err)
+	}
+	CancelPending(g, dis.Pending.Id, midnight)
+
+	// Outside active window at 12:00 with delayMinutes == 0 -> immediate disable.
+	disNoon, err := RequestScheduleDisable(state, g, "bed", "cli@localhost", noon)
+	if err != nil || disNoon.Status != "applied" || g.Policy.Schedules["bed"].Enabled {
+		t.Fatalf("expected immediate disable outside window at delay=0, got %+v err=%v", disNoon, err)
+	}
+
+	// Loosening group move with delayMinutes == 0 and no active schedule -> immediate (not queued).
+	loosePolicy := model.DefaultPolicy()
+	loosePolicy.DelayMinutes = 0
+	loosePolicy.AllowLan = true
+	state.Groups["loose"] = model.NewGroup("loose", "Loose", "America/Vancouver", loosePolicy)
+	dev := &model.Device{Id: "s23", Name: "s23", GroupId: model.DefaultGroupId}
+	state.Devices[dev.Id] = dev
+
+	mv, err := RequestDeviceGroupMove(state, dev, "loose", "cli@localhost", noon)
+	if err != nil || mv.Status != "applied" || dev.GroupId != "loose" {
+		t.Fatalf("expected immediate group move at delay=0 with no active schedule, got %+v group=%s err=%v", mv, dev.GroupId, err)
+	}
+}
+
+func TestLanZeroDelayAuditMessageAndMixedAppsAuditEvents(t *testing.T) {
+	state := model.NewServerState("America/Vancouver")
+	g := state.Groups[model.DefaultGroupId]
+	g.Policy.DelayMinutes = 0
+	t0 := vancouverTime(t, 2026, 12, 14, 12, 0).UnixMilli()
+
+	lanOut := RequestLanChange(state, g, true, "cli@localhost", t0)
+	if lanOut.Status != "applied" || !g.Policy.AllowLan {
+		t.Fatalf("expected immediate allowLan=true at delay=0, got %+v", lanOut)
+	}
+	wantMsg := "Allowed local network (LAN) during internet locks"
+	if lanOut.Message != wantMsg {
+		t.Fatalf("message = %q, want %q", lanOut.Message, wantMsg)
+	}
+
+	// Mixed apps replace with non-zero delay emits both "applied" (removal) and "queued" (addition).
+	g.Policy.DelayMinutes = 60
+	g.Policy.AllowedPackages = []string{"com.maps", "com.old"}
+	appsOut, err := RequestAllowedAppsChange(state, g, "replace", []string{"com.maps", "com.new"}, "cli@localhost", t0+1000)
+	if err != nil || appsOut.Status != "queued" {
+		t.Fatalf("expected queued mixed replace, got %+v err=%v", appsOut, err)
+	}
+	if len(appsOut.Events) != 2 || appsOut.Events[0].Outcome != "applied" || appsOut.Events[1].Outcome != "queued" {
+		t.Fatalf("expected [applied, queued] audit events, got %+v", appsOut.Events)
+	}
+}

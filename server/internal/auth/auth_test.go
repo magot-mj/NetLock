@@ -219,3 +219,50 @@ func TestTailscaleWhoisResolver(t *testing.T) {
 		t.Errorf("missing socket = %q, want empty", got)
 	}
 }
+
+func TestSingleWhoisLookupPerAdminRequest(t *testing.T) {
+	t.Run("trusted node caches positive whois result", func(t *testing.T) {
+		calls := 0
+		resolver := func(remoteAddr string) string {
+			calls++
+			return "idea-s3"
+		}
+		guard := NewGuard("secret", []string{"idea-s3"}, resolver)
+		req := httptest.NewRequest(http.MethodGet, "/v2/admin/status", nil)
+		req.RemoteAddr = "100.106.217.50:50000"
+
+		req = guard.WithResolvedPeer(req)
+		if status, err := guard.CheckAdmin(req); status != 0 || err != nil {
+			t.Fatalf("CheckAdmin failed: status=%d err=%v", status, err)
+		}
+		if got := guard.ActorLabel(req); got != "admin@idea-s3" {
+			t.Fatalf("ActorLabel = %q, want admin@idea-s3", got)
+		}
+		if calls != 1 {
+			t.Fatalf("whois called %d times, want 1", calls)
+		}
+	})
+
+	t.Run("empty whois result is also cached for bearer auth", func(t *testing.T) {
+		calls := 0
+		resolver := func(remoteAddr string) string {
+			calls++
+			return ""
+		}
+		guard := NewGuard("secret", []string{"idea-s3"}, resolver)
+		req := httptest.NewRequest(http.MethodGet, "/v2/admin/status", nil)
+		req.RemoteAddr = "100.106.217.99:50000"
+		req.Header.Set("Authorization", "Bearer secret")
+
+		req = guard.WithResolvedPeer(req)
+		if status, err := guard.CheckAdmin(req); status != 0 || err != nil {
+			t.Fatalf("CheckAdmin failed: status=%d err=%v", status, err)
+		}
+		if got := guard.ActorLabel(req); got != "admin@100.106.217.99" {
+			t.Fatalf("ActorLabel = %q, want admin@100.106.217.99", got)
+		}
+		if calls != 1 {
+			t.Fatalf("whois called %d times, want 1", calls)
+		}
+	})
+}

@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"netlock/server/internal/auth"
@@ -174,11 +175,12 @@ func TestDeviceAutoRegistrationAndHeartbeat(t *testing.T) {
 		t.Fatalf("unexpected initial policy: %+v", polResp)
 	}
 
+	rev4 := int64(4)
 	hbReq := model.DeviceHeartbeatRequest{
 		DeviceId:           "uuid-s23",
 		DeviceName:         "s23",
 		AppVersion:         "1.1.1",
-		LastPulledRevision: 4,
+		LastPulledRevision: &rev4,
 	}
 	var hbResp model.DeviceHeartbeatResponse
 	if code := doJSON(t, h, http.MethodPost, "/v2/device/heartbeat", phonePeer, "", "", hbReq, &hbResp); code != http.StatusOK || !hbResp.Ok {
@@ -407,5 +409,126 @@ func TestAuditEndpointRecordsHistory(t *testing.T) {
 	}
 	if !sawCLI || !sawTrusted {
 		t.Fatalf("missing expected actors in audit events: %+v", auditResp.Events)
+	}
+}
+
+type failSaveStore struct {
+	store.Store
+	failSave bool
+}
+
+func (f *failSaveStore) SaveState(state *model.ServerState) error {
+	if f.failSave {
+		return errors.New("simulated disk full")
+	}
+	return f.Store.SaveState(state)
+}
+
+func TestHeartbeatOmittedRevisionPreservesStoredValue(t *testing.T) {
+	srv, _ := newTestServer(t, vancouverDate(t, 2026, 12, 14, 10, 0))
+	h := srv.Handler()
+
+	doJSON(t, h, http.MethodGet, "/v2/device/policy?deviceId=uuid-s23&deviceName=s23", phonePeer, "", "", nil, nil)
+
+	rev7 := int64(7)
+	doJSON(t, h, http.MethodPost, "/v2/device/heartbeat", phonePeer, "", "", model.DeviceHeartbeatRequest{
+		DeviceId:           "uuid-s23",
+		AppVersion:         "1.1.0",
+		LastPulledRevision: &rev7,
+	}, nil)
+
+	// Heartbeat omitting lastPulledRevision must preserve 7 instead of resetting to 0.
+	if code := doJSON(t, h, http.MethodPost, "/v2/device/heartbeat", phonePeer, "", "", model.DeviceHeartbeatRequest{
+		DeviceId:   "uuid-s23",
+		AppVersion: "1.1.2",
+	}, nil); code != http.StatusOK {
+		t.Fatalf("omitted-rev heartbeat = %d, want 200", code)
+	}
+
+	var devices map[string]*model.Device
+	doJSON(t, h, http.MethodGet, "/v2/admin/devices", loopbackPeer, "", "", nil, &devices)
+	if devices["uuid-s23"].LastPulledRevision != 7 || devices["uuid-s23"].AppVersion != "1.1.2" {
+		t.Fatalf("unexpected device state after omitted revision: %+v", devices["uuid-s23"])
+	}
+
+	// Explicit 0 still updates LastPulledRevision to 0.
+	rev0 := int64(0)
+	doJSON(t, h, http.MethodPost, "/v2/device/heartbeat", phonePeer, "", "", model.DeviceHeartbeatRequest{
+		DeviceId:           "uuid-s23",
+		LastPulledRevision: &rev0,
+	}, nil)
+	doJSON(t, h, http.MethodGet, "/v2/admin/devices", loopbackPeer, "", "", nil, &devices)
+	if devices["uuid-s23"].LastPulledRevision != 0 {
+		t.Fatalf("expected explicit 0 to update revision, got %d", devices["uuid-s23"].LastPulledRevision)
+	}
+}
+
+func TestSaveStateFailureRollsBackMemory(t *testing.T) {
+	baseStore, err := store.NewJSONStore(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewJSONStore: %v", err)
+	}
+	fs := &failSaveStore{Store: baseStore}
+	guard := auth.NewGuard(testToken, nil, nil)
+	clk := newFakeClock(vancouverDate(t, 2026, 12, 14, 10, 0))
+
+	srv, err := NewServer(fs, guard, "America/Vancouver", clk.NowMs)
+	if err != nil {
+		t.Fatalf("NewServer: %v", err)
+	}
+	h := srv.Handler()
+
+	fs.failSave = true
+	if code := doJSON(t, h, http.MethodPut, "/v2/admin/groups/default/delay", loopbackPeer, "", "", model.SetDelayRequest{DelayMinutes: 90}, nil); code != http.StatusInternalServerError {
+		t.Fatalf("failed save status = %d, want 500", code)
+	}
+
+	// In-memory state must match disk (still 60m, not 90m).
+	fs.failSave = false
+	var status model.AdminStatusResponse
+	if code := doJSON(t, h, http.MethodGet, "/v2/admin/status", loopbackPeer, "", "", nil, &status); code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", code)
+	}
+	if got := status.Groups[model.DefaultGroupId].Policy.DelayMinutes; got != 60 {
+		t.Fatalf("in-memory delay after failed save = %d, want 60", got)
+	}
+}
+
+func TestEnableExpiredScheduleRefreshes30DayExpiry(t *testing.T) {
+	start := vancouverDate(t, 2026, 12, 14, 12, 0)
+	srv, clk := newTestServer(t, start)
+	h := srv.Handler()
+
+	sched := model.Schedule{
+		Name:             "Study",
+		Enabled:          true,
+		DaysOfWeek:       []int{1, 2, 3, 4, 5},
+		StartMin:         9 * 60,
+		EndMin:           11 * 60,
+		BlockAllInternet: true,
+	}
+	if code := doJSON(t, h, http.MethodPut, "/v2/admin/groups/default/schedules/study", loopbackPeer, "", "", sched, nil); code != http.StatusOK {
+		t.Fatalf("add schedule = %d, want 200", code)
+	}
+
+	// Advance 31 days -> schedule auto-expires on next request.
+	clk.Advance(31 * 24 * time.Hour)
+	var grp model.Group
+	doJSON(t, h, http.MethodGet, "/v2/admin/groups/default", loopbackPeer, "", "", nil, &grp)
+	if grp.Policy.Schedules["study"].Enabled {
+		t.Fatalf("expected schedule to be auto-disabled after 31 days")
+	}
+
+	// POST /enable reactivates immediately with a fresh 30-day expiry.
+	nowAtEnable := clk.NowMs()
+	var enRes model.MutationResult
+	if code := doJSON(t, h, http.MethodPost, "/v2/admin/groups/default/schedules/study/enable", loopbackPeer, "", "", nil, &enRes); code != http.StatusOK || enRes.Outcome != "applied" {
+		t.Fatalf("reactivate = %d, res=%+v", code, enRes)
+	}
+
+	doJSON(t, h, http.MethodGet, "/v2/admin/groups/default", loopbackPeer, "", "", nil, &grp)
+	got := grp.Policy.Schedules["study"]
+	if !got.Enabled || got.ExpiresAtMs != nowAtEnable+model.DefaultScheduleExpiryMs {
+		t.Fatalf("reactivated schedule = %+v, want Enabled=true ExpiresAtMs=%d", got, nowAtEnable+model.DefaultScheduleExpiryMs)
 	}
 }

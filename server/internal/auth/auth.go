@@ -26,6 +26,7 @@ var (
 )
 
 type PeerResolver func(remoteAddr string) string
+type peerContextKey struct{}
 
 type Guard struct {
 	adminToken   string
@@ -80,11 +81,34 @@ func (g *Guard) CheckDevice(r *http.Request) (int, error) {
 	return http.StatusForbidden, errors.New("device requires tailnet or loopback")
 }
 
-func (g *Guard) isTrustedPeer(remoteAddr string) bool {
-	if len(g.trustedNodes) == 0 || g.resolvePeer == nil {
+func (g *Guard) WithResolvedPeer(r *http.Request) *http.Request {
+	if r == nil || !IsTailnet(r.RemoteAddr) || g.resolvePeer == nil {
+		return r
+	}
+	if _, cached := r.Context().Value(peerContextKey{}).(string); cached {
+		return r
+	}
+	peer := sanitizeActor(g.resolvePeer(r.RemoteAddr))
+	return r.WithContext(context.WithValue(r.Context(), peerContextKey{}, peer))
+}
+
+func (g *Guard) resolvedPeer(r *http.Request) string {
+	if r != nil {
+		if cached, ok := r.Context().Value(peerContextKey{}).(string); ok {
+			return cached
+		}
+	}
+	if g.resolvePeer == nil {
+		return ""
+	}
+	return sanitizeActor(g.resolvePeer(r.RemoteAddr))
+}
+
+func (g *Guard) isTrustedPeer(r *http.Request) bool {
+	if len(g.trustedNodes) == 0 {
 		return false
 	}
-	peer := strings.ToLower(sanitizeActor(g.resolvePeer(remoteAddr)))
+	peer := strings.ToLower(g.resolvedPeer(r))
 	return peer != "" && g.trustedNodes[peer]
 }
 
@@ -95,7 +119,7 @@ func (g *Guard) CheckAdmin(r *http.Request) (int, error) {
 	if !IsTailnet(r.RemoteAddr) {
 		return http.StatusForbidden, errors.New("admin access requires loopback or tailnet")
 	}
-	if g.isTrustedPeer(r.RemoteAddr) {
+	if g.isTrustedPeer(r) {
 		return 0, nil
 	}
 
@@ -128,10 +152,8 @@ func (g *Guard) ActorLabel(r *http.Request) string {
 		return "cli@localhost"
 	}
 	if IsTailnet(r.RemoteAddr) {
-		if g.resolvePeer != nil {
-			if peer := sanitizeActor(g.resolvePeer(r.RemoteAddr)); peer != "" {
-				return "admin@" + peer
-			}
+		if peer := g.resolvedPeer(r); peer != "" {
+			return "admin@" + peer
 		}
 		if addr, ok := parseRemoteIP(r.RemoteAddr); ok {
 			return "admin@" + addr.String()

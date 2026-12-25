@@ -1,7 +1,7 @@
 # NetLock Server Design (`netlock-server`)
 
 **Date:** 2026-12-17  
-**Status:** In Progress — v2.1.0 polish & schema parity for Android v1.1 cutover  
+**Status:** Implemented & Verified (v2.1.0 — ready for Android v1.1 cutover)  
 **Language & Stack:** Go (standard library only — zero third-party dependencies)  
 **Binary:** Single compiled binary `netlock` (`netlock serve` + `netlock ctl`)  
 **Code Location:** `netlock/server/` (replaces `sync-server/` once verified)  

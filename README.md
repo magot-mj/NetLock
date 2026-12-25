@@ -27,7 +27,7 @@ Anti-bypass sync rule: when another phone (or the sync server) pushes a **tighte
 
 ### Running the Tailscale Sync Server on Your PC
 
-The current `v1.0.0` sync server is a zero-dependency Python 3 script at [sync-server/netlock_sync_server.py](sync-server/netlock_sync_server.py) (with the v2 Go server replacement designed in [docs/SERVER_DESIGN.md](docs/SERVER_DESIGN.md)):
+The current `v1.0.0` sync server is a zero-dependency Python 3 script at [sync-server/netlock_sync_server.py](sync-server/netlock_sync_server.py) (with the zero-dependency Go `v2.1.0` replacement implemented in [server/](server/) and documented in [docs/SERVER_DESIGN.md](docs/SERVER_DESIGN.md)):
 
 ```bash
 python3 sync-server/netlock_sync_server.py

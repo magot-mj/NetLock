@@ -215,3 +215,83 @@ func TestCLIUsageAndHTTPErrors(t *testing.T) {
 		t.Fatalf("404 group show code=%d err=%q", code, errOut)
 	}
 }
+
+func TestCLIScheduleEditPreservesOmittedFlagsAndExpiryCap(t *testing.T) {
+	ts := startTestHTTPServer(t)
+
+	if code, _, _ := execCLI(t, ts.URL, "delay", "set", "1441"); code != 2 {
+		t.Fatalf("delay > 1440 code = %d, want 2", code)
+	}
+	if code, _, _ := execCLI(t, ts.URL, "schedule", "add", "--id", "bad", "--name", "Bad", "--days", "daily", "--start", "09:00", "--end", "10:00", "--expires-days", "0"); code != 2 {
+		t.Fatalf("expires-days 0 code = %d, want 2", code)
+	}
+	if code, _, _ := execCLI(t, ts.URL, "schedule", "add", "--id", "bad", "--name", "Bad", "--days", "daily", "--start", "09:00", "--end", "10:00", "--expires-days", "91"); code != 2 {
+		t.Fatalf("expires-days 91 code = %d, want 2", code)
+	}
+
+	code, _, errOut := execCLI(
+		t, ts.URL,
+		"schedule", "add",
+		"--id", "bed",
+		"--name", "Bedtime",
+		"--days", "weekdays",
+		"--start", "22:30",
+		"--end", "06:30",
+		"--internet=true",
+		"--essential=true",
+		"--suspend-others=true",
+		"--apps", "com.x",
+		"--expires-days", "45",
+	)
+	if code != 0 {
+		t.Fatalf("schedule add code=%d err=%q", code, errOut)
+	}
+
+	_, rawBefore, _ := execCLI(t, ts.URL, "--json", "group", "show", "default")
+	var grpBefore model.Group
+	if err := json.Unmarshal([]byte(rawBefore), &grpBefore); err != nil {
+		t.Fatalf("unmarshal before: %v", err)
+	}
+	origExpiry := grpBefore.Policy.Schedules["bed"].ExpiresAtMs
+	if origExpiry <= 0 {
+		t.Fatalf("expected positive ExpiresAtMs, got %d", origExpiry)
+	}
+
+	// Extending overnight end 06:30 -> 07:00 is a tightening edit and applies immediately.
+	code, out, errOut := execCLI(t, ts.URL, "schedule", "edit", "--id", "bed", "--end", "07:00")
+	if code != 0 || !strings.Contains(out, "applied") {
+		t.Fatalf("schedule edit code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	_, rawAfter, _ := execCLI(t, ts.URL, "--json", "group", "show", "default")
+	var grpAfter model.Group
+	if err := json.Unmarshal([]byte(rawAfter), &grpAfter); err != nil {
+		t.Fatalf("unmarshal after: %v", err)
+	}
+	got := grpAfter.Policy.Schedules["bed"]
+	if got.EndMin != 420 || got.StartMin != 1350 || got.Name != "Bedtime" ||
+		!got.AllowEssentialApps || !got.SuspendNonEssential ||
+		len(got.BlockedPackages) != 1 || got.BlockedPackages[0] != "com.x" ||
+		got.ExpiresAtMs != origExpiry {
+		t.Fatalf("schedule edit clobbered fields: got=%+v origExpiry=%d", got, origExpiry)
+	}
+
+	code, listOut, errOut := execCLI(t, ts.URL, "schedule", "list")
+	if code != 0 || !strings.Contains(listOut, "suspend=true") || !strings.Contains(listOut, "expires=") {
+		t.Fatalf("schedule list code=%d out=%q err=%q", code, listOut, errOut)
+	}
+}
+
+func TestCLIQueuedSecondItemPrintsPendingId(t *testing.T) {
+	ts := startTestHTTPServer(t)
+
+	code, out1, errOut := execCLI(t, ts.URL, "delay", "set", "15")
+	if code != 0 || !strings.Contains(out1, "id=p-") || !strings.Contains(out1, "effective=") {
+		t.Fatalf("queued #1 code=%d out=%q err=%q", code, out1, errOut)
+	}
+
+	code, out2, errOut := execCLI(t, ts.URL, "lan", "set", "on")
+	if code != 0 || !strings.Contains(out2, "id=p-") || !strings.Contains(out2, "effective=paused") {
+		t.Fatalf("queued #2 code=%d out=%q err=%q", code, out2, errOut)
+	}
+}

@@ -1,8 +1,15 @@
 package model
 
 const (
-	DefaultDelayMinutes = 60
-	MinDelayMinutes     = 0
+	DefaultDelayMinutes       = 60
+	MinDelayMinutes           = 0
+	MaxDelayMinutes           = 1440
+	DefaultScheduleExpiryDays = 30
+	MaxScheduleExpiryDays     = 90
+
+	DayMs                   int64 = 24 * 60 * 60 * 1000
+	DefaultScheduleExpiryMs int64 = DefaultScheduleExpiryDays * DayMs
+	MaxScheduleExpiryMs     int64 = MaxScheduleExpiryDays * DayMs
 )
 
 type DnsMode string
@@ -35,16 +42,18 @@ const (
 )
 
 type Schedule struct {
-	Id                 string   `json:"id"`
-	Name               string   `json:"name"`
-	Enabled            bool     `json:"enabled"`
-	DaysOfWeek         []int    `json:"daysOfWeek"`
-	StartMin           int      `json:"startMin"`
-	EndMin             int      `json:"endMin"`
-	BlockAllInternet   bool     `json:"blockAllInternet"`
-	AllowEssentialApps bool     `json:"allowEssentialApps"`
-	BlockedPackages    []string `json:"blockedPackages"`
-	UpdatedAtMs        int64    `json:"updatedAtMs"`
+	Id                  string   `json:"id"`
+	Name                string   `json:"name"`
+	Enabled             bool     `json:"enabled"`
+	DaysOfWeek          []int    `json:"daysOfWeek"`
+	StartMin            int      `json:"startMin"`
+	EndMin              int      `json:"endMin"`
+	BlockAllInternet    bool     `json:"blockAllInternet"`
+	AllowEssentialApps  bool     `json:"allowEssentialApps"`
+	SuspendNonEssential bool     `json:"suspendNonEssential"`
+	BlockedPackages     []string `json:"blockedPackages"`
+	ExpiresAtMs         int64    `json:"expiresAtMs"`
+	UpdatedAtMs         int64    `json:"updatedAtMs"`
 }
 
 type Hardening struct {

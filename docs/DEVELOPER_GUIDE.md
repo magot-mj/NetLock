@@ -11,8 +11,8 @@ Technical reference for building, testing, debugging, and extending **NetLock** 
 - **JVM / Kotlin / AGP / Gradle**: JVM bytecode target 17 (host OpenJDK 25), Kotlin `2.2.10`, Android Gradle Plugin `9.5.3`, Gradle `9.6.0`
 - **UI**: Jetpack Compose (BOM `2024.11.00`), Material 3, `material-icons-extended`
 - **Background & Serialization**: `androidx.work:work-runtime-ktx` (`2.10.0`), `kotlinx-serialization-json` (`1.7.3`), `kotlinx-coroutines-android` (`1.9.0`)
-- **Testing**: JUnit `4.13.2` (JVM unit tests) + Python 3 `unittest` (sync server)
-- **Sync Server**: Pure Python 3 standard library (`http.server.ThreadingHTTPServer`), zero third-party pip dependencies
+- **Testing**: JUnit `4.13.2` (JVM unit tests) + Go `go test -race` (5 packages in `server/`) + Python 3 `unittest` (legacy `sync-server/`)
+- **Sync Server**: Zero-dependency Go `v2.1.0` Server-Authoritative Group Master (`server/`, stdlib only; ready for `v1.1` cutover). Legacy `v1.0.0` Python 3 server (`sync-server/`, stdlib `ThreadingHTTPServer`) stays running until cutover.
 
 ### Directory Structure
 ```text
@@ -56,6 +56,7 @@ netlock/
 │   ├── PolicyEvaluatorTest.kt
 │   ├── DelayClassifierTest.kt
 │   └── SyncMergeEngineTest.kt
+├── server/                                 # Go v2.1.0 Server-Authoritative Group Master (stdlib only)
 └── sync-server/
     ├── netlock_sync_server.py
     └── test_sync_server.py
@@ -147,9 +148,9 @@ Key Android 10–15 (`minSdk 29`, `compileSdk 35`) API constraints implemented i
 python3 -m unittest discover -s sync-server -v
 python3 sync-server/netlock_sync_server.py
 ```
-For the Go `netlock/server/` suite (in progress per [SERVER_DESIGN.md](SERVER_DESIGN.md)):
+For the Go `netlock/server/` suite (implemented & verified `v2.1.0` per [SERVER_DESIGN.md](SERVER_DESIGN.md)):
 ```bash
-cd server && go vet ./... && go test -v ./...
+cd server && go vet ./... && go test -count=1 -race -v ./...
 ```
 
 ### Useful ADB Diagnostics
