@@ -547,15 +547,20 @@ func TestWebDashboardAuthAndCSRFCycle(t *testing.T) {
 
 	// Static UI served on loopback & tailnet with security headers, blocked on LAN.
 	for _, tc := range []struct {
-		name string
-		path string
-		addr string
-		want int
+		name     string
+		path     string
+		addr     string
+		want     int
+		wantType string
 	}{
-		{"loopback index", "/", loopbackPeer, http.StatusOK},
-		{"tailnet index", "/", phonePeer, http.StatusOK},
-		{"tailnet asset", "/assets/app.js", phonePeer, http.StatusOK},
-		{"lan index blocked", "/", lanPeer, http.StatusForbidden},
+		{"loopback index", "/", loopbackPeer, http.StatusOK, "text/html; charset=utf-8"},
+		{"tailnet index", "/", phonePeer, http.StatusOK, "text/html; charset=utf-8"},
+		{"tailnet asset", "/assets/app.js", phonePeer, http.StatusOK, "application/javascript; charset=utf-8"},
+		{"manifest mime", "/assets/manifest.webmanifest", loopbackPeer, http.StatusOK, "application/manifest+json; charset=utf-8"},
+		{"svg icon mime", "/assets/netlock-admin-icon.svg", loopbackPeer, http.StatusOK, "image/svg+xml"},
+		{"png 192 icon mime", "/assets/netlock-admin-192.png", loopbackPeer, http.StatusOK, "image/png"},
+		{"png 512 icon mime", "/assets/netlock-admin-512.png", loopbackPeer, http.StatusOK, "image/png"},
+		{"lan index blocked", "/", lanPeer, http.StatusForbidden, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, tc.path, nil)
@@ -567,9 +572,12 @@ func TestWebDashboardAuthAndCSRFCycle(t *testing.T) {
 			}
 			if tc.want == http.StatusOK {
 				if rec.Header().Get("X-Content-Type-Options") != "nosniff" ||
-					rec.Header().Get("X-Frame-Options") != "DENY" ||
+					rec.Header().Get("X-Frame-Options") != "SAMEORIGIN" ||
 					rec.Header().Get("Content-Security-Policy") == "" {
 					t.Fatalf("missing security headers: %+v", rec.Header())
+				}
+				if tc.wantType != "" && rec.Header().Get("Content-Type") != tc.wantType {
+					t.Fatalf("GET %s Content-Type = %q, want %q", tc.path, rec.Header().Get("Content-Type"), tc.wantType)
 				}
 			}
 		})
@@ -683,5 +691,103 @@ func TestWebDashboardAuthAndCSRFCycle(t *testing.T) {
 	h.ServeHTTP(evilRec, evilReq)
 	if evilRec.Code != http.StatusForbidden {
 		t.Fatalf("cross-origin loopback mutation = %d, want 403", evilRec.Code)
+	}
+}
+
+func TestDeviceOnlyHandlerAndHubFacade(t *testing.T) {
+	srv, clk := newTestServer(t, vancouverDate(t, 2026, 12, 14, 10, 0))
+	dh := srv.DeviceHandler()
+	h := srv.Handler()
+
+	// Device-only handler serves /health and /v2/device/policy, rejects admin/web/hub.
+	for _, tc := range []struct {
+		method string
+		path   string
+		want   int
+	}{
+		{http.MethodGet, "/health", http.StatusOK},
+		{http.MethodGet, "/v2/device/policy?deviceId=dev-1&name=s23", http.StatusOK},
+		{http.MethodGet, "/", http.StatusNotFound},
+		{http.MethodGet, "/v2/admin/status", http.StatusNotFound},
+		{http.MethodGet, "/hub/manifest", http.StatusNotFound},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		req.RemoteAddr = phonePeer
+		rec := httptest.NewRecorder()
+		dh.ServeHTTP(rec, req)
+		if rec.Code != tc.want {
+			t.Fatalf("DeviceHandler %s %s = %d, want %d", tc.method, tc.path, rec.Code, tc.want)
+		}
+	}
+
+	// GET /hub/manifest returns id=netlock and 5 entities.
+	var manifest hubManifest
+	if code := doJSON(t, h, http.MethodGet, "/hub/manifest", loopbackPeer, "", "", nil, &manifest); code != http.StatusOK {
+		t.Fatalf("GET /hub/manifest = %d, want 200", code)
+	}
+	if manifest.Id != "netlock" || len(manifest.Entities) != 5 {
+		t.Fatalf("manifest = %+v, want id=netlock with 5 entities", manifest)
+	}
+
+	// Add a schedule covering 09:00-12:00, then disable it after advancing? Even simpler:
+	// insert disabled schedule via state, verify state counts & enable_all_schedules command.
+	nowMs := clk.NowMs()
+	sched := model.Schedule{
+		Id:               "focus",
+		Name:             "Focus",
+		Enabled:          false,
+		DaysOfWeek:       []int{1, 2, 3, 4, 5, 6, 7},
+		StartMin:         9 * 60,
+		EndMin:           12 * 60,
+		BlockAllInternet: true,
+		ExpiresAtMs:      nowMs + model.DefaultScheduleExpiryMs,
+	}
+	srv.mu.Lock()
+	srv.state.Groups["default"].Policy.Schedules[sched.Id] = sched
+	srv.mu.Unlock()
+
+	var st hubState
+	if code := doJSON(t, h, http.MethodGet, "/hub/state", loopbackPeer, "", "", nil, &st); code != http.StatusOK {
+		t.Fatalf("GET /hub/state = %d, want 200", code)
+	}
+	if st.Values["active_schedules"] != float64(0) || st.Values["devices_total"] != float64(1) || st.Values["groups_total"] != float64(1) {
+		t.Fatalf("unexpected initial hub state values: %+v", st.Values)
+	}
+
+	// Unknown/read-only entity -> ok: false, outcome: rejected.
+	var badRes hubCommandResult
+	if code := doJSON(t, h, http.MethodPost, "/hub/command", loopbackPeer, "", "", hubCommandRequest{Entity: "devices_total", Value: 0}, &badRes); code != http.StatusOK {
+		t.Fatalf("POST /hub/command bad = %d, want 200", code)
+	}
+	if badRes.Ok || badRes.Outcome != "rejected" {
+		t.Fatalf("bad command result = %+v, want ok=false outcome=rejected", badRes)
+	}
+
+	// enable_all_schedules -> applied immediately with clean hub: actor.
+	reqBody, _ := json.Marshal(hubCommandRequest{Entity: "enable_all_schedules"})
+	req := httptest.NewRequest(http.MethodPost, "/hub/command", bytes.NewReader(reqBody))
+	req.RemoteAddr = loopbackPeer
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(auth.ActorHeader, "hub:ts:idea-s3")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /hub/command enable_all_schedules = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var okRes hubCommandResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &okRes); err != nil {
+		t.Fatalf("decode hubCommandResult: %v", err)
+	}
+	if !okRes.Ok || okRes.Outcome != "applied" || okRes.State.Values["active_schedules"] != float64(1) {
+		t.Fatalf("enable_all_schedules result = %+v", okRes)
+	}
+
+	events, err := srv.store.ReadAuditTail("default", 5)
+	if err != nil || len(events) == 0 {
+		t.Fatalf("ReadAuditTail err=%v len=%d", err, len(events))
+	}
+	last := events[len(events)-1]
+	if last.Actor != "hub:ts:idea-s3" {
+		t.Fatalf("audit actor = %q, want %q", last.Actor, "hub:ts:idea-s3")
 	}
 }

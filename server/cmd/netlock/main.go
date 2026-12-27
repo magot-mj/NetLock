@@ -67,6 +67,7 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 	dataDir := fs.String("data-dir", defaultDataDir(), "Directory for config.json, state.json, and audit.jsonl")
 	listenLocal := fs.String("listen-local", "127.0.0.1:8765", "Loopback bind address")
 	listenTailscale := fs.String("listen-tailscale", "", "Optional Tailscale bind address (e.g. 100.106.217.111:8765)")
+	tsDeviceOnly := fs.Bool("tailscale-device-only", false, "Serve only /health and /v2/device/* on --listen-tailscale")
 	tz := fs.String("tz", detectSystemTimezone(), "Default IANA timezone")
 	tsSock := fs.String("tailscale-sock", auth.DefaultTailscaleSockPath, "Path to tailscaled Unix socket")
 
@@ -92,20 +93,27 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 
+	var bindings []api.ListenerBinding
 	var addrs []string
-	if strings.TrimSpace(*listenLocal) != "" {
-		addrs = append(addrs, strings.TrimSpace(*listenLocal))
+	if addr := strings.TrimSpace(*listenLocal); addr != "" {
+		bindings = append(bindings, api.ListenerBinding{Addr: addr, Handler: srv.Handler()})
+		addrs = append(addrs, addr)
 	}
-	if strings.TrimSpace(*listenTailscale) != "" {
-		addrs = append(addrs, strings.TrimSpace(*listenTailscale))
+	if addr := strings.TrimSpace(*listenTailscale); addr != "" {
+		h := srv.Handler()
+		if *tsDeviceOnly {
+			h = srv.DeviceHandler()
+		}
+		bindings = append(bindings, api.ListenerBinding{Addr: addr, Handler: h})
+		addrs = append(addrs, addr)
 	}
 
-	fmt.Fprintf(stdout, "netlock v%s serving on %s (data=%s, tz=%s, trusted=%v)\n",
-		version, strings.Join(addrs, ", "), *dataDir, cfg.DefaultTimezone, cfg.TrustedAdminNodes)
+	fmt.Fprintf(stdout, "netlock v%s serving on %s (data=%s, tz=%s, trusted=%v, tsDeviceOnly=%v)\n",
+		version, strings.Join(addrs, ", "), *dataDir, cfg.DefaultTimezone, cfg.TrustedAdminNodes, *tsDeviceOnly)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	return srv.Run(ctx, addrs)
+	return srv.RunBindings(ctx, bindings)
 }
 
 func defaultDataDir() string {

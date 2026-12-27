@@ -40,16 +40,23 @@ const state = {
   pollTimer: null,
 };
 
-const loginView = document.getElementById("login-view");
-const loginForm = document.getElementById("login-form");
-const loginPassword = document.getElementById("login-password");
-const loginSubmit = document.getElementById("login-submit");
-const loginStatus = document.getElementById("login-status");
-const mainView = document.getElementById("main-view");
-const dashboardRoot = document.getElementById("dashboard-root");
-const modalRoot = document.getElementById("modal-root");
-const modalCard = document.getElementById("modal-card");
-const snackbar = document.getElementById("snackbar");
+let runtime = {
+  apiBase: ".",
+  embedded: false,
+  toastFn: null,
+};
+
+let loginView = null;
+let loginForm = null;
+let loginPassword = null;
+let loginSubmit = null;
+let loginStatus = null;
+let mainView = null;
+let dashboardRoot = null;
+let modalRoot = null;
+let modalCard = null;
+let snackbar = null;
+let activeCleanup = null;
 
 function el(tag, attrs = {}, children = []) {
   const node = document.createElement(tag);
@@ -113,7 +120,9 @@ async function api(method, path, body = undefined) {
     headers["Content-Type"] = "application/json";
     opts.body = JSON.stringify(body);
   }
-  const resp = await fetch(path, opts);
+  const base = runtime.apiBase.replace(/\/+$/, "");
+  const url = path.startsWith("/") ? `${base}${path}` : path;
+  const resp = await fetch(url, opts);
   let data = null;
   const text = await resp.text();
   if (text) {
@@ -132,6 +141,11 @@ async function api(method, path, body = undefined) {
 }
 
 function toast(msg, isError = false) {
+  if (runtime.toastFn) {
+    runtime.toastFn(msg, isError);
+    return;
+  }
+  if (!snackbar) return;
   snackbar.textContent = msg;
   snackbar.classList.toggle("error", isError);
   snackbar.classList.remove("hidden");
@@ -310,6 +324,10 @@ function handleMutationFeedback(res) {
 
 function showLogin(passwordConfigured, statusMsg = "") {
   stopLoops();
+  if (runtime.embedded) {
+    toast(statusMsg || "NetLock session unauthorized", true);
+    return;
+  }
   mainView.classList.add("hidden");
   loginView.classList.remove("hidden");
   loginPassword.value = "";
@@ -327,8 +345,8 @@ function showLogin(passwordConfigured, statusMsg = "") {
 }
 
 function showMain() {
-  loginView.classList.add("hidden");
-  mainView.classList.remove("hidden");
+  if (loginView) loginView.classList.add("hidden");
+  if (mainView) mainView.classList.remove("hidden");
   startLoops();
 }
 
@@ -1076,25 +1094,30 @@ function buildAuditSection(grp) {
 
 function renderDesktop(grp) {
   const qLen = grp.pendingQueue?.length || 0;
-  const isSession = state.session?.tier === "session";
+  const isSession = !runtime.embedded && state.session?.tier === "session";
 
-  const header = el("header", { class: "desk-header" }, [
-    el("div", { class: "row wrap", style: "gap:14px" }, [
-      el("h1", { class: "desk-brand", text: "NetLock" }),
-      el("div", { class: "desk-header-groups" }, [buildGroupChips()]),
-    ]),
-    el("div", { class: "row", style: "gap:10px" }, [
-      el("span", { class: "xs mono dim", text: `rev ${grp.revision ?? 0}` }),
-      isSession
-        ? el("button", {
-            class: "icon-btn",
-            title: "Sign out",
-            "aria-label": "Sign out",
-            onclick: doLogout,
-          }, [ICONS.logout()])
-        : null,
-    ]),
-  ]);
+  const header = runtime.embedded
+    ? el("div", { class: "row-between", style: "margin-bottom:8px" }, [
+        el("div", { class: "desk-header-groups" }, [buildGroupChips()]),
+        el("span", { class: "xs mono dim", text: `rev ${grp.revision ?? 0}` }),
+      ])
+    : el("header", { class: "desk-header" }, [
+        el("div", { class: "row wrap", style: "gap:14px" }, [
+          el("h1", { class: "desk-brand", text: "NetLock" }),
+          el("div", { class: "desk-header-groups" }, [buildGroupChips()]),
+        ]),
+        el("div", { class: "row", style: "gap:10px" }, [
+          el("span", { class: "xs mono dim", text: `rev ${grp.revision ?? 0}` }),
+          isSession
+            ? el("button", {
+                class: "icon-btn",
+                title: "Sign out",
+                "aria-label": "Sign out",
+                onclick: doLogout,
+              }, [ICONS.logout()])
+            : null,
+        ]),
+      ]);
 
   if (state.tab === "settings") {
     state.tab = "schedules";
@@ -1144,22 +1167,24 @@ function renderDesktop(grp) {
 
 function renderMobile(grp) {
   const qLen = grp.pendingQueue?.length || 0;
-  const isSession = state.session?.tier === "session";
+  const isSession = !runtime.embedded && state.session?.tier === "session";
 
-  const topbar = el("header", { class: "topbar" }, [
-    el("div", { class: "topbar-spacer" }),
-    el("h1", { class: "brand", text: "NetLock" }),
-    el("div", { class: "topbar-right" }, [
-      isSession
-        ? el("button", {
-            class: "icon-btn",
-            title: "Sign out",
-            "aria-label": "Sign out",
-            onclick: doLogout,
-          }, [ICONS.logout()])
-        : null,
-    ]),
-  ]);
+  const topbar = runtime.embedded
+    ? null
+    : el("header", { class: "topbar" }, [
+        el("div", { class: "topbar-spacer" }),
+        el("h1", { class: "brand", text: "NetLock" }),
+        el("div", { class: "topbar-right" }, [
+          isSession
+            ? el("button", {
+                class: "icon-btn",
+                title: "Sign out",
+                "aria-label": "Sign out",
+                onclick: doLogout,
+              }, [ICONS.logout()])
+            : null,
+        ]),
+      ]);
 
   const groupBar = el("div", { class: "group-bar", role: "tablist", "aria-label": "Groups" }, [
     buildGroupChips(),
@@ -1201,10 +1226,7 @@ function renderMobile(grp) {
   else body = buildAuditSection(grp);
 
   dashboardRoot.replaceChildren(
-    topbar,
-    groupBar,
-    tabs,
-    el("main", { class: "content" }, [body])
+    ...[topbar, groupBar, tabs, el("main", { class: "content" }, [body])].filter(Boolean)
   );
 }
 
@@ -1608,36 +1630,94 @@ function openScheduleModal(grp, existing) {
   nameInput.focus();
 }
 
-// Event wiring
-desktopMQ.addEventListener("change", () => {
-  if (desktopMQ.matches && state.tab === "settings") {
-    state.tab = "schedules";
+function bindSharedListeners() {
+  const onMQChange = () => {
+    if (desktopMQ.matches && state.tab === "settings") {
+      state.tab = "schedules";
+    }
+    render();
+  };
+  const onModalBackdrop = (e) => {
+    if (e.target === modalRoot) closeModal();
+  };
+  desktopMQ.addEventListener("change", onMQChange);
+  modalRoot.addEventListener("click", onModalBackdrop);
+  return () => {
+    desktopMQ.removeEventListener("change", onMQChange);
+    modalRoot.removeEventListener("click", onModalBackdrop);
+  };
+}
+
+export function unmount() {
+  stopLoops();
+  clearTimeout(state.snackbarTimer);
+  if (activeCleanup) {
+    activeCleanup();
+    activeCleanup = null;
   }
-  render();
-});
-
-modalRoot.addEventListener("click", (e) => {
-  if (e.target === modalRoot) closeModal();
-});
-
-loginForm.addEventListener("submit", async (e) => {
-  e.preventDefault();
-  loginStatus.classList.add("hidden");
-  loginSubmit.disabled = true;
-  try {
-    const sess = await api("POST", "/v2/admin/login", { password: loginPassword.value });
-    state.session = sess;
-    showMain();
-    await refreshAll(true);
-  } catch (err) {
-    loginStatus.textContent = err.message;
-    loginStatus.classList.remove("hidden");
-  } finally {
-    loginSubmit.disabled = false;
+  if (runtime.embedded && dashboardRoot) {
+    dashboardRoot.replaceChildren();
   }
-});
+}
 
-async function boot() {
+export async function mount(container, opts = {}) {
+  unmount();
+  runtime = {
+    apiBase: opts.apiBase || "/api/apps/netlock",
+    embedded: opts.embedded !== false,
+    toastFn: typeof opts.toast === "function" ? opts.toast : null,
+  };
+
+  const shell = el("div", { class: "shell" });
+  dashboardRoot = el("div");
+  modalCard = el("div", { class: "modal-card" });
+  modalRoot = el("div", { class: "modal-backdrop hidden", role: "dialog", "aria-modal": "true" }, [modalCard]);
+  snackbar = runtime.toastFn ? null : el("div", { class: "snackbar hidden", role: "status", "aria-live": "polite" });
+  loginView = null;
+  mainView = null;
+
+  shell.appendChild(dashboardRoot);
+  container.replaceChildren(...[shell, modalRoot, snackbar].filter(Boolean));
+  activeCleanup = bindSharedListeners();
+
+  state.session = { authenticated: true, tier: "loopback" };
+  showMain();
+  await refreshAll(true);
+  return unmount;
+}
+
+async function bootStandalone() {
+  runtime = { apiBase: ".", embedded: false, toastFn: null };
+  loginView = document.getElementById("login-view");
+  loginForm = document.getElementById("login-form");
+  loginPassword = document.getElementById("login-password");
+  loginSubmit = document.getElementById("login-submit");
+  loginStatus = document.getElementById("login-status");
+  mainView = document.getElementById("main-view");
+  dashboardRoot = document.getElementById("dashboard-root");
+  modalRoot = document.getElementById("modal-root");
+  modalCard = document.getElementById("modal-card");
+  snackbar = document.getElementById("snackbar");
+
+  activeCleanup = bindSharedListeners();
+
+  loginForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    loginStatus.classList.add("hidden");
+    loginSubmit.disabled = true;
+    try {
+      const sess = await api("POST", "/v2/admin/login", { password: loginPassword.value });
+      state.session = sess;
+      showMain();
+      await refreshAll(true);
+    } catch (err) {
+      loginStatus.textContent = err.message;
+      loginStatus.classList.remove("hidden");
+    } finally {
+      loginSubmit.disabled = false;
+    }
+  });
+
   try {
     const sess = await api("GET", "/v2/admin/session");
     state.session = sess;
@@ -1652,4 +1732,6 @@ async function boot() {
   }
 }
 
-boot();
+if (document.getElementById("dashboard-root")) {
+  bootStandalone();
+}

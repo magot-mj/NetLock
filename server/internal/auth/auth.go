@@ -319,6 +319,9 @@ func sanitizeActor(raw string) string {
 func (g *Guard) ActorLabel(r *http.Request) string {
 	if IsLoopback(r.RemoteAddr) {
 		if actor := sanitizeActor(r.Header.Get(ActorHeader)); actor != "" {
+			if strings.HasPrefix(actor, "hub:") {
+				return actor
+			}
 			return "cli:" + actor
 		}
 		if r.Header.Get(UIHeader) == "1" {

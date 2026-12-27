@@ -473,3 +473,21 @@ func TestCheckSameOriginAndCSRF(t *testing.T) {
 		t.Fatalf("CLI loopback mutation should be allowed: status=%d err=%v", st, err)
 	}
 }
+
+func TestActorLabelHubPrefix(t *testing.T) {
+	guard := NewGuard("secret", nil, nil)
+
+	hubReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8765/v2/admin/groups/default/delay", nil)
+	hubReq.RemoteAddr = "127.0.0.1:50000"
+	hubReq.Header.Set(ActorHeader, "hub:ts:idea-s3")
+	if got := guard.ActorLabel(hubReq); got != "hub:ts:idea-s3" {
+		t.Fatalf("hub ActorLabel = %q, want %q", got, "hub:ts:idea-s3")
+	}
+
+	cliReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8765/v2/admin/groups/default/delay", nil)
+	cliReq.RemoteAddr = "127.0.0.1:50000"
+	cliReq.Header.Set(ActorHeader, "magot")
+	if got := guard.ActorLabel(cliReq); got != "cli:magot" {
+		t.Fatalf("cli ActorLabel = %q, want %q", got, "cli:magot")
+	}
+}

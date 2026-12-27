@@ -33,6 +33,7 @@ type Server struct {
 	nowFn     func() int64
 	state     *model.ServerState
 	mux       *http.ServeMux
+	deviceMux *http.ServeMux
 }
 
 func NewServer(st store.Store, guard *auth.Guard, defaultTZ string, nowFn func() int64) (*Server, error) {
@@ -61,6 +62,7 @@ func NewServer(st store.Store, guard *auth.Guard, defaultTZ string, nowFn func()
 		nowFn:     nowFn,
 		state:     state,
 		mux:       http.NewServeMux(),
+		deviceMux: http.NewServeMux(),
 	}
 
 	s.mu.Lock()
@@ -78,6 +80,10 @@ func (s *Server) Handler() http.Handler {
 	return s.mux
 }
 
+func (s *Server) DeviceHandler() http.Handler {
+	return s.deviceMux
+}
+
 func (s *Server) registerRoutes() {
 	/* web dashboard assets and session endpoints */
 	webHandler := web.Handler()
@@ -87,10 +93,12 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /v2/admin/login", s.requireDevice(s.handleAdminLogin))
 	s.mux.HandleFunc("POST /v2/admin/logout", s.requireDevice(s.handleAdminLogout))
 
-	/* health and device routes */
-	s.mux.HandleFunc("GET /health", s.requireDevice(s.handleHealth))
-	s.mux.HandleFunc("GET /v2/device/policy", s.requireDevice(s.handleDevicePolicy))
-	s.mux.HandleFunc("POST /v2/device/heartbeat", s.requireDevice(s.handleDeviceHeartbeat))
+	/* health and device routes (also served on device-only Tailscale listener) */
+	for _, m := range []*http.ServeMux{s.mux, s.deviceMux} {
+		m.HandleFunc("GET /health", s.requireDevice(s.handleHealth))
+		m.HandleFunc("GET /v2/device/policy", s.requireDevice(s.handleDevicePolicy))
+		m.HandleFunc("POST /v2/device/heartbeat", s.requireDevice(s.handleDeviceHeartbeat))
+	}
 
 	/* admin overview and audit */
 	s.mux.HandleFunc("GET /v2/admin/status", s.requireAdmin(s.handleAdminStatus))
@@ -122,6 +130,11 @@ func (s *Server) registerRoutes() {
 	/* admin devices */
 	s.mux.HandleFunc("GET /v2/admin/devices", s.requireAdmin(s.handleListDevices))
 	s.mux.HandleFunc("PUT /v2/admin/devices/{dev}/group", s.requireAdmin(s.handleAssignDeviceGroup))
+
+	/* optional Hub Class A facade (read-only metrics + tighten-only actions) */
+	s.mux.HandleFunc("GET /hub/manifest", s.requireAdmin(s.handleHubManifest))
+	s.mux.HandleFunc("GET /hub/state", s.requireAdmin(s.handleHubState))
+	s.mux.HandleFunc("POST /hub/command", s.requireAdmin(s.handleHubCommand))
 }
 
 func (s *Server) requireDevice(next http.HandlerFunc) http.HandlerFunc {
@@ -149,30 +162,51 @@ func (s *Server) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+type ListenerBinding struct {
+	Addr    string
+	Handler http.Handler
+}
+
 func (s *Server) Run(ctx context.Context, listenAddrs []string) error {
-	var addrs []string
+	bindings := make([]ListenerBinding, 0, len(listenAddrs))
+	for _, a := range listenAddrs {
+		bindings = append(bindings, ListenerBinding{Addr: a, Handler: s.mux})
+	}
+	return s.RunBindings(ctx, bindings)
+}
+
+func (s *Server) RunBindings(ctx context.Context, rawBindings []ListenerBinding) error {
+	var bindings []ListenerBinding
 	seen := map[string]bool{}
-	for _, raw := range listenAddrs {
-		addr := strings.TrimSpace(raw)
+	for _, b := range rawBindings {
+		addr := strings.TrimSpace(b.Addr)
 		if addr != "" && !seen[addr] {
 			seen[addr] = true
-			addrs = append(addrs, addr)
+			h := b.Handler
+			if h == nil {
+				h = s.mux
+			}
+			bindings = append(bindings, ListenerBinding{Addr: addr, Handler: h})
 		}
 	}
-	if len(addrs) == 0 {
+	if len(bindings) == 0 {
 		return errors.New("at least one listen address required")
 	}
 
-	listeners := make([]net.Listener, 0, len(addrs))
-	for _, addr := range addrs {
-		ln, err := net.Listen("tcp", addr)
+	type activeListener struct {
+		ln      net.Listener
+		handler http.Handler
+	}
+	listeners := make([]activeListener, 0, len(bindings))
+	for _, b := range bindings {
+		ln, err := net.Listen("tcp", b.Addr)
 		if err != nil {
-			for _, openLn := range listeners {
-				_ = openLn.Close()
+			for _, open := range listeners {
+				_ = open.ln.Close()
 			}
-			return fmt.Errorf("listen %s: %w", addr, err)
+			return fmt.Errorf("listen %s: %w", b.Addr, err)
 		}
-		listeners = append(listeners, ln)
+		listeners = append(listeners, activeListener{ln: ln, handler: b.Handler})
 	}
 
 	loopCtx, cancelLoop := context.WithCancel(ctx)
@@ -183,9 +217,9 @@ func (s *Server) Run(ctx context.Context, listenAddrs []string) error {
 	errCh := make(chan error, len(listeners))
 	var wg sync.WaitGroup
 
-	for _, ln := range listeners {
+	for _, entry := range listeners {
 		httpSrv := &http.Server{
-			Handler:           s.mux,
+			Handler:           entry.handler,
 			ReadHeaderTimeout: 5 * time.Second,
 			ReadTimeout:       10 * time.Second,
 			WriteTimeout:      10 * time.Second,
@@ -199,7 +233,7 @@ func (s *Server) Run(ctx context.Context, listenAddrs []string) error {
 			if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				errCh <- err
 			}
-		}(httpSrv, ln)
+		}(httpSrv, entry.ln)
 	}
 
 	var runErr error

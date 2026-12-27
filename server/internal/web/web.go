@@ -47,6 +47,12 @@ func Handler() http.Handler {
 			w.Header().Set("Content-Type", "text/css; charset=utf-8")
 		case strings.HasSuffix(name, ".js"):
 			w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+		case strings.HasSuffix(name, ".svg"):
+			w.Header().Set("Content-Type", "image/svg+xml")
+		case strings.HasSuffix(name, ".png"):
+			w.Header().Set("Content-Type", "image/png")
+		case strings.HasSuffix(name, ".webmanifest"):
+			w.Header().Set("Content-Type", "application/manifest+json; charset=utf-8")
 		default:
 			w.Header().Set("Content-Type", "application/octet-stream")
 		}
@@ -57,7 +63,7 @@ func Handler() http.Handler {
 
 func setSecurityHeaders(w http.ResponseWriter) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("X-Frame-Options", "SAMEORIGIN")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Content-Security-Policy", "default-src 'self'")
 	w.Header().Set("Cache-Control", "no-cache")
