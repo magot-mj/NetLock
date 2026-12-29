@@ -146,6 +146,9 @@ func activeLockInEndMs(group *model.Group, action model.PendingAction, now time.
 				maxEnd = end.UnixMilli()
 			}
 		}
+		if group.Policy.RemoteKillSwitch.ExpiresAtMs > now.UnixMilli() && group.Policy.RemoteKillSwitch.ExpiresAtMs > maxEnd {
+			maxEnd = group.Policy.RemoteKillSwitch.ExpiresAtMs
+		}
 		return maxEnd
 
 	default:
@@ -258,10 +261,29 @@ func expireSchedules(state *model.ServerState, group *model.Group, nowMs int64) 
 	return events
 }
 
-// MatureGroup expires elapsed schedules, applies matured ACTIVE or LOCKED_IN items,
+func expireRemoteKillSwitch(state *model.ServerState, group *model.Group, nowMs int64) []model.AuditEvent {
+	ks := group.Policy.RemoteKillSwitch
+	if ks.ExpiresAtMs <= 0 || nowMs < ks.ExpiresAtMs {
+		return nil
+	}
+	group.Policy.RemoteKillSwitch = model.RemoteKillSwitch{}
+	group.Revision++
+	state.Revision++
+	return []model.AuditEvent{{
+		TimestampMs: nowMs,
+		Actor:       "system:expiry",
+		GroupId:     group.Id,
+		Action:      "kill_switch_expire",
+		Outcome:     "applied",
+		Detail:      "Expired remote kill switch " + ks.Id,
+	}}
+}
+
+// MatureGroup expires elapsed schedules and remote kill switches, applies matured ACTIVE or LOCKED_IN items,
 // and starts the next FIFO item's countdown.
 func MatureGroup(state *model.ServerState, group *model.Group, nowMs int64) []model.AuditEvent {
 	events := expireSchedules(state, group, nowMs)
+	events = append(events, expireRemoteKillSwitch(state, group, nowMs)...)
 
 	for {
 		SyncQueueHead(group, nowMs)
@@ -361,6 +383,11 @@ func applyAction(state *model.ServerState, group *model.Group, action model.Pend
 		pkgs := make([]string, len(action.UpdatedPackages))
 		copy(pkgs, action.UpdatedPackages)
 		group.Policy.AllowedPackages = pkgs
+
+	case model.ActionLoosenSuspendedApps:
+		pkgs := make([]string, len(action.UpdatedPackages))
+		copy(pkgs, action.UpdatedPackages)
+		group.Policy.SuspendedPackages = pkgs
 
 	case model.ActionLoosenLan:
 		if action.AllowLan == nil {

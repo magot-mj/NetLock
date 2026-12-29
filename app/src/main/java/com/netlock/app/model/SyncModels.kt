@@ -37,11 +37,18 @@ data class DevicePolicyResponse(
 )
 
 @Serializable
+data class InstalledApp(
+    val packageName: String,
+    val label: String = ""
+)
+
+@Serializable
 data class DeviceHeartbeatRequest(
     val deviceId: String,
     val deviceName: String,
     val appVersion: String,
-    val lastPulledRevision: Long? = null
+    val lastPulledRevision: Long? = null,
+    val installedApps: List<InstalledApp>? = null
 )
 
 @Serializable

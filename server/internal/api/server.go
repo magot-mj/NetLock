@@ -115,6 +115,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PUT /v2/admin/groups/{id}/hardening", s.requireAdmin(s.handleSetHardening))
 	s.mux.HandleFunc("PUT /v2/admin/groups/{id}/dns", s.requireAdmin(s.handleSetDns))
 	s.mux.HandleFunc("PUT /v2/admin/groups/{id}/apps", s.requireAdmin(s.handleSetApps))
+	s.mux.HandleFunc("PUT /v2/admin/groups/{id}/suspended-apps", s.requireAdmin(s.handleSetSuspendedApps))
+	s.mux.HandleFunc("POST /v2/admin/groups/{id}/kill-switch", s.requireAdmin(s.handleGroupKillSwitch))
 	s.mux.HandleFunc("PUT /v2/admin/groups/{id}/lan", s.requireAdmin(s.handleSetLan))
 
 	/* admin group schedules */
@@ -363,6 +365,9 @@ func cloneDevicesMap(src map[string]*model.Device) map[string]*model.Device {
 	out := make(map[string]*model.Device, len(src))
 	for id, d := range src {
 		cp := *d
+		if d.InstalledApps != nil {
+			cp.InstalledApps = append([]model.InstalledApp(nil), d.InstalledApps...)
+		}
 		out[id] = &cp
 	}
 	return out

@@ -688,4 +688,21 @@ class PolicyEvaluatorTest {
         assertFalse(eval2.updatedPolicy.schedules[0].enabled)
         assertTrue(eval2.updatedPolicy.pendingChanges.isEmpty())
     }
+
+    @Test
+    fun `group suspendedPackages are always included in desiredSuspendedPackages even with no active schedule`() {
+        val t0 = zdt(2026, 12, 15, 12, 0).toInstant().toEpochMilli()
+        val policy = NetLockPolicy(
+            groupSnapshot = GroupSnapshot(
+                groupId = "default",
+                groupName = "Default",
+                policy = GroupPolicy(
+                    suspendedPackages = setOf("com.video", "com.social")
+                )
+            )
+        )
+        val eval = PolicyEvaluator.evaluate(policy, ClockSnapshot(t0, 10_000L, 1, utc))
+        assertFalse(eval.blockAllInternet)
+        assertEquals(setOf("com.video", "com.social"), eval.desiredSuspendedPackages)
+    }
 }

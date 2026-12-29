@@ -514,3 +514,95 @@ func TestLockedInScheduleDoesNotBlockFIFOAndMixedHardeningSplits(t *testing.T) {
 		t.Fatalf("expected [applied, queued] events for mixed hardening, got %+v", hOut.Events)
 	}
 }
+
+func TestSuspendedAppsImmediateAddDelayedRemoveAndStricterCheck(t *testing.T) {
+	state := model.NewServerState("America/Vancouver")
+	g := state.Groups[model.DefaultGroupId]
+	g.Policy.DelayMinutes = 30
+	t0 := vancouverTime(t, 2026, 12, 15, 12, 0).UnixMilli()
+
+	// Adding frozen apps applies immediately.
+	addOut, err := RequestSuspendedAppsChange(state, g, "add", []string{"com.video", "com.social"}, "hub:cli", t0)
+	if err != nil || addOut.Status != "applied" || len(g.Policy.SuspendedPackages) != 2 {
+		t.Fatalf("expected immediate add of frozen apps, got out=%+v pkgs=%v err=%v", addOut, g.Policy.SuspendedPackages, err)
+	}
+
+	// Mixed replace: adds com.games immediately, queues removal of com.video.
+	mixOut, err := RequestSuspendedAppsChange(state, g, "replace", []string{"com.social", "com.games"}, "cli@localhost", t0+1000)
+	if err != nil || mixOut.Status != "queued" || mixOut.Pending == nil || mixOut.Pending.Action.Type != model.ActionLoosenSuspendedApps {
+		t.Fatalf("expected queued mixed replace, got %+v err=%v", mixOut, err)
+	}
+	if !slicesEqual(g.Policy.SuspendedPackages, []string{"com.games", "com.social", "com.video"}) {
+		t.Fatalf("expected com.games added immediately while keeping com.video until maturation, got %v", g.Policy.SuspendedPackages)
+	}
+	if len(mixOut.Events) != 2 || mixOut.Events[0].Outcome != "applied" || mixOut.Events[1].Outcome != "queued" {
+		t.Fatalf("expected [applied, queued] events, got %+v", mixOut.Events)
+	}
+
+	// IsGroupPolicyStricterOrEqual rejects a target group missing frozen apps.
+	looser := g.Policy.Clone()
+	looser.SuspendedPackages = []string{"com.social"}
+	if IsGroupPolicyStricterOrEqual(looser, g.Policy) {
+		t.Fatalf("expected target missing frozen apps to NOT be stricter or equal")
+	}
+
+	// After delay matures, removal takes effect.
+	MatureGroup(state, g, t0+1000+31*60_000)
+	if !slicesEqual(g.Policy.SuspendedPackages, []string{"com.games", "com.social"}) {
+		t.Fatalf("expected matured frozen apps [com.games com.social], got %v", g.Policy.SuspendedPackages)
+	}
+}
+
+func TestGroupRemoteKillSwitchExtendOnlyAndExpiry(t *testing.T) {
+	state := model.NewServerState("America/Vancouver")
+	g := state.Groups[model.DefaultGroupId]
+	t0 := vancouverTime(t, 2026, 12, 15, 12, 0).UnixMilli()
+
+	// Reject invalid durations.
+	if _, err := RequestGroupKillSwitch(state, g, 0, true, false, "bad", "hub:cli", t0); err == nil {
+		t.Fatalf("expected error for 0m duration")
+	}
+	if _, err := RequestGroupKillSwitch(state, g, model.MaxKillSwitchMinutes+1, true, false, "bad", "hub:cli", t0); err == nil {
+		t.Fatalf("expected error for >30d duration")
+	}
+
+	// Engage 60m normal kill switch.
+	out, err := RequestGroupKillSwitch(state, g, 60, true, false, "Kill Switch", "hub:cli", t0)
+	if err != nil || out.Status != "applied" {
+		t.Fatalf("engage 60m failed: %+v err=%v", out, err)
+	}
+	end60 := t0 + 60*60_000
+	if g.Policy.RemoteKillSwitch.ExpiresAtMs != end60 || !g.Policy.RemoteKillSwitch.AllowEssentialApps || g.Policy.RemoteKillSwitch.SuspendNonEssential {
+		t.Fatalf("unexpected kill switch state: %+v", g.Policy.RemoteKillSwitch)
+	}
+
+	// Shorter duration with same/looser flags -> unchanged, never shortens.
+	sameOut, err := RequestGroupKillSwitch(state, g, 30, true, false, "Shorter", "hub:cli", t0+1000)
+	if err != nil || sameOut.Status != "unchanged" || g.Policy.RemoteKillSwitch.ExpiresAtMs != end60 {
+		t.Fatalf("expected unchanged on shorter duration, got %+v ks=%+v err=%v", sameOut, g.Policy.RemoteKillSwitch, err)
+	}
+
+	// Shorter duration with stricter flags (deep focus suspendNonEssential=true) tightens flag without shortening deadline.
+	tightOut, err := RequestGroupKillSwitch(state, g, 30, true, true, "Deep Focus", "hub:cli", t0+2000)
+	if err != nil || tightOut.Status != "applied" || g.Policy.RemoteKillSwitch.ExpiresAtMs != end60 || !g.Policy.RemoteKillSwitch.SuspendNonEssential {
+		t.Fatalf("expected one-way flag tighten keeping end60, got %+v ks=%+v err=%v", tightOut, g.Policy.RemoteKillSwitch, err)
+	}
+
+	// Longer duration extends deadline while keeping suspendNonEssential=true (cannot loosen back to false).
+	extOut, err := RequestGroupKillSwitch(state, g, 120, true, false, "Extend", "hub:cli", t0+3000)
+	if err != nil || extOut.Status != "applied" || g.Policy.RemoteKillSwitch.ExpiresAtMs != t0+3000+120*60_000 || !g.Policy.RemoteKillSwitch.SuspendNonEssential {
+		t.Fatalf("expected extended deadline keeping suspendNonEssential=true, got %+v ks=%+v err=%v", extOut, g.Policy.RemoteKillSwitch, err)
+	}
+
+	// Group move out of a group with active remote kill switch is rejected as immediate move.
+	plain := model.DefaultPolicy()
+	if IsGroupPolicyStricterOrEqual(plain, g.Policy) {
+		t.Fatalf("expected plain group NOT to be stricter than group with active remote kill switch")
+	}
+
+	// Maturation clears expired remote kill switch.
+	evs := MatureGroup(state, g, g.Policy.RemoteKillSwitch.ExpiresAtMs)
+	if g.Policy.RemoteKillSwitch.ExpiresAtMs != 0 || len(evs) == 0 || evs[0].Action != "kill_switch_expire" {
+		t.Fatalf("expected expired kill switch cleared, got ks=%+v evs=%+v", g.Policy.RemoteKillSwitch, evs)
+	}
+}

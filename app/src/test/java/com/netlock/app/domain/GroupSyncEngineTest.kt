@@ -1,5 +1,7 @@
 package com.netlock.app.domain
 
+import com.netlock.app.model.ClockSnapshot
+import com.netlock.app.model.DeviceHeartbeatRequest
 import com.netlock.app.model.DeviceHeartbeatResponse
 import com.netlock.app.model.DevicePolicyResponse
 import com.netlock.app.model.DnsConfig
@@ -7,14 +9,19 @@ import com.netlock.app.model.DnsMode
 import com.netlock.app.model.GroupPolicy
 import com.netlock.app.model.GroupSnapshot
 import com.netlock.app.model.HealthResponse
+import com.netlock.app.model.InstalledApp
 import com.netlock.app.model.NetLockPolicy
 import com.netlock.app.model.PendingStatus
+import com.netlock.app.model.RemoteKillSwitch
 import com.netlock.app.model.SyncConfig
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.ZoneOffset
 
 class GroupSyncEngineTest {
 
@@ -89,7 +96,8 @@ class GroupSyncEngineTest {
             )
         )
 
-        val res = GroupSyncEngine.applyPulledPolicy(local, resp, 1_700_000_005_000L)
+        val clock = ClockSnapshot(1_700_000_005_000L, 10_000L, 1, ZoneOffset.UTC)
+        val res = GroupSyncEngine.applyPulledPolicy(local, resp, clock)
         assertTrue(res.changed)
         assertFalse(res.switchedGroup)
         assertEquals("phones", res.updatedPolicy.syncConfig.lastKnownGroupId)
@@ -184,5 +192,121 @@ class GroupSyncEngineTest {
         val health = json.decodeFromString(HealthResponse.serializer(), healthJson)
         assertTrue(health.ok)
         assertEquals(12L, health.revision)
+    }
+
+    @Test
+    fun `remote kill switch engages monotonically using server delta, stays idempotent, and tightens flags one-way`() {
+        val serverNow = 1_700_000_000_000L
+        // Phone wall clock is skewed by -1 hour; server delta must still give exact 60m.
+        val skewedPhoneClock = ClockSnapshot(serverNow - 3_600_000L, 50_000L, 3, ZoneOffset.UTC)
+        val resp60 = DevicePolicyResponse(
+            serverTimeMs = serverNow,
+            groupId = "default",
+            groupName = "Default",
+            groupRevision = 1L,
+            policy = GroupPolicy(
+                suspendedPackages = setOf("com.video"),
+                remoteKillSwitch = RemoteKillSwitch(
+                    id = "ks-1",
+                    issuedAtMs = serverNow,
+                    expiresAtMs = serverNow + 60 * 60_000L,
+                    allowEssentialApps = true,
+                    suspendNonEssential = false,
+                    reason = "Kill Switch"
+                )
+            )
+        )
+
+        val engaged = GroupSyncEngine.applyPulledPolicy(NetLockPolicy(), resp60, skewedPhoneClock)
+        assertTrue(engaged.changed)
+        val ks1 = engaged.updatedPolicy.killSwitch
+        assertNotNull(ks1)
+        assertEquals(60 * 60_000L, ks1!!.durationMs)
+        assertEquals(3, ks1.bootCount)
+        assertEquals(50_000L, ks1.startedAtElapsedMs)
+        assertTrue(ks1.allowEssentialApps)
+        assertFalse(ks1.suspendNonEssential)
+
+        // Repeated pull with same deadline is idempotent (no double-extension).
+        val repulled = GroupSyncEngine.applyPulledPolicy(engaged.updatedPolicy, resp60, skewedPhoneClock)
+        assertEquals(ks1.endsAtEpochMs, repulled.updatedPolicy.killSwitch!!.endsAtEpochMs)
+        assertEquals(ks1.durationMs, repulled.updatedPolicy.killSwitch!!.durationMs)
+
+        // Shorter remote deadline with stricter flag (deep focus) tightens flag without shortening deadline.
+        val respShortStrict = resp60.copy(
+            groupRevision = 2L,
+            policy = resp60.policy.copy(
+                remoteKillSwitch = RemoteKillSwitch(
+                    id = "ks-1",
+                    issuedAtMs = serverNow,
+                    expiresAtMs = serverNow + 20 * 60_000L,
+                    allowEssentialApps = true,
+                    suspendNonEssential = true,
+                    reason = "Deep Focus"
+                )
+            )
+        )
+        val tightened = GroupSyncEngine.applyPulledPolicy(engaged.updatedPolicy, respShortStrict, skewedPhoneClock)
+        val ks2 = tightened.updatedPolicy.killSwitch!!
+        assertEquals(ks1.endsAtEpochMs, ks2.endsAtEpochMs)
+        assertTrue(ks2.suspendNonEssential)
+
+        // Expired remote kill switch is ignored.
+        val respExpired = resp60.copy(
+            policy = resp60.policy.copy(
+                remoteKillSwitch = RemoteKillSwitch(
+                    id = "ks-old",
+                    issuedAtMs = serverNow - 120 * 60_000L,
+                    expiresAtMs = serverNow - 1_000L
+                )
+            )
+        )
+        val ignored = GroupSyncEngine.applyPulledPolicy(NetLockPolicy(), respExpired, skewedPhoneClock)
+        assertNull(ignored.updatedPolicy.killSwitch)
+    }
+
+    @Test
+    fun `decodes suspendedPackages and remoteKillSwitch from Go JSON`() {
+        val raw = """
+            {
+              "serverTimeMs": 1797662120919,
+              "groupId": "default",
+              "groupName": "Default",
+              "groupRevision": 2,
+              "policy": {
+                "delayMinutes": 15,
+                "suspendedPackages": ["com.social", "com.video"],
+                "remoteKillSwitch": {
+                  "id": "ks-abc",
+                  "issuedAtMs": 1797662100000,
+                  "expiresAtMs": 1797665700000,
+                  "allowEssentialApps": true,
+                  "suspendNonEssential": true,
+                  "reason": "Deep Focus"
+                }
+              }
+            }
+        """.trimIndent()
+        val decoded = json.decodeFromString(DevicePolicyResponse.serializer(), raw)
+        assertEquals(setOf("com.social", "com.video"), decoded.policy.suspendedPackages)
+        assertEquals("ks-abc", decoded.policy.remoteKillSwitch.id)
+        assertTrue(decoded.policy.remoteKillSwitch.suspendNonEssential)
+        assertTrue(decoded.policy.remoteKillSwitch.allowEssentialApps)
+    }
+
+    @Test
+    fun `encodes DeviceHeartbeatRequest with installedApps catalog`() {
+        val req = DeviceHeartbeatRequest(
+            deviceId = "uuid-s23",
+            deviceName = "s23",
+            appVersion = "2.2.0",
+            lastPulledRevision = 4L,
+            installedApps = listOf(
+                InstalledApp(packageName = "com.google.android.youtube", label = "YouTube"),
+                InstalledApp(packageName = "com.example.notes", label = "Notes")
+            )
+        )
+        val encoded = json.encodeToString(DeviceHeartbeatRequest.serializer(), req)
+        assertTrue(encoded.contains(""""installedApps":[{"packageName":"com.google.android.youtube","label":"YouTube"},{"packageName":"com.example.notes","label":"Notes"}]"""))
     }
 }

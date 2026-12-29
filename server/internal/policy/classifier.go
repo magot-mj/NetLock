@@ -142,6 +142,20 @@ func IsGroupPolicyStricterOrEqual(target, current model.GroupPolicy) bool {
 	if !isStringSuperset(current.AllowedPackages, target.AllowedPackages) {
 		return false
 	}
+	if !isStringSuperset(target.SuspendedPackages, current.SuspendedPackages) {
+		return false
+	}
+	if current.RemoteKillSwitch.ExpiresAtMs > 0 {
+		if target.RemoteKillSwitch.ExpiresAtMs < current.RemoteKillSwitch.ExpiresAtMs {
+			return false
+		}
+		if !current.RemoteKillSwitch.AllowEssentialApps && target.RemoteKillSwitch.AllowEssentialApps {
+			return false
+		}
+		if current.RemoteKillSwitch.SuspendNonEssential && !target.RemoteKillSwitch.SuspendNonEssential {
+			return false
+		}
+	}
 
 	for weekMin := 0; weekMin < minutesPerWeek; weekMin++ {
 		curNet, curAllowEss, curSuspend, curApps := effectiveBlockAtWeekMin(current, weekMin)
@@ -649,6 +663,125 @@ func RequestAllowedAppsChange(state *model.ServerState, group *model.Group, mode
 	out := enqueueOrUpdate(group, actor, "apps_set", "allowed_apps", summary, action, nowMs)
 	out.Events = append(immediateEvents, out.Events...)
 	return out, nil
+}
+
+func RequestSuspendedAppsChange(state *model.ServerState, group *model.Group, mode string, rawPkgs []string, actor string, nowMs int64) (Outcome, error) {
+	current := normalizePackages(group.Policy.SuspendedPackages)
+	input := normalizePackages(rawPkgs)
+	var target []string
+
+	switch mode {
+	case "replace":
+		target = input
+	case "add":
+		target = normalizePackages(append(cloneList(current), input...))
+	case "remove":
+		removeSet := make(map[string]bool, len(input))
+		for _, p := range input {
+			removeSet[p] = true
+		}
+		target = make([]string, 0, len(current))
+		for _, p := range current {
+			if !removeSet[p] {
+				target = append(target, p)
+			}
+		}
+	default:
+		return Outcome{}, fmt.Errorf("invalid apps mode %q (use replace, add, or remove)", mode)
+	}
+
+	if slicesEqual(current, target) {
+		return Outcome{Status: "unchanged", Message: "Frozen apps unchanged"}, nil
+	}
+
+	// Any additions tighten immediately; only removals wait behind delay.
+	if isStringSuperset(target, current) || group.Policy.DelayMinutes == 0 {
+		group.Policy.SuspendedPackages = target
+		msg := fmt.Sprintf("Updated frozen apps (%d total)", len(target))
+		return applyImmediate(state, group, actor, "suspended_apps_set", "suspended_apps", msg, nowMs), nil
+	}
+
+	// Apply any additions now before queueing the removals.
+	tightenedNow := normalizePackages(append(cloneList(current), target...))
+	var immediateEvents []model.AuditEvent
+	if !slicesEqual(current, tightenedNow) {
+		group.Policy.SuspendedPackages = tightenedNow
+		group.Revision++
+		state.Revision++
+		immediateEvents = append(immediateEvents, model.AuditEvent{
+			TimestampMs: nowMs,
+			Actor:       actor,
+			GroupId:     group.Id,
+			Action:      "suspended_apps_set",
+			Outcome:     "applied",
+			Detail:      fmt.Sprintf("Froze added app(s) immediately (%d total)", len(tightenedNow)),
+		})
+	}
+
+	summary := "Frozen apps"
+	action := model.PendingAction{Type: model.ActionLoosenSuspendedApps, UpdatedPackages: target}
+	out := enqueueOrUpdate(group, actor, "suspended_apps_set", "suspended_apps", summary, action, nowMs)
+	out.Events = append(immediateEvents, out.Events...)
+	return out, nil
+}
+
+func newKillSwitchId() string {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return "ks-" + hex.EncodeToString(b[:])
+}
+
+func RequestGroupKillSwitch(
+	state *model.ServerState,
+	group *model.Group,
+	durationMin int,
+	allowEssential bool,
+	suspendNonEssential bool,
+	reason string,
+	actor string,
+	nowMs int64,
+) (Outcome, error) {
+	if durationMin < 1 || durationMin > model.MaxKillSwitchMinutes {
+		return Outcome{}, fmt.Errorf("durationMinutes must be in 1..%d", model.MaxKillSwitchMinutes)
+	}
+	trimmedReason := strings.TrimSpace(reason)
+	if trimmedReason == "" {
+		trimmedReason = "Remote Kill Switch"
+	}
+	targetExpires := nowMs + int64(durationMin)*60_000
+	cur := group.Policy.RemoteKillSwitch
+
+	if cur.ExpiresAtMs > nowMs {
+		nextExpires := cur.ExpiresAtMs
+		if targetExpires > nextExpires {
+			nextExpires = targetExpires
+		}
+		nextAllowEss := cur.AllowEssentialApps && allowEssential
+		nextSuspend := cur.SuspendNonEssential || suspendNonEssential
+		if nextExpires == cur.ExpiresAtMs && nextAllowEss == cur.AllowEssentialApps && nextSuspend == cur.SuspendNonEssential {
+			return Outcome{Status: "unchanged", Message: "Kill switch already active with equal or stricter settings"}, nil
+		}
+		cur.ExpiresAtMs = nextExpires
+		cur.AllowEssentialApps = nextAllowEss
+		cur.SuspendNonEssential = nextSuspend
+		if trimmedReason != "" {
+			cur.Reason = trimmedReason
+		}
+		group.Policy.RemoteKillSwitch = cur
+		msg := fmt.Sprintf("Extended kill switch (%dm)", durationMin)
+		return applyImmediate(state, group, actor, "kill_switch_extend", "", msg, nowMs), nil
+	}
+
+	group.Policy.RemoteKillSwitch = model.RemoteKillSwitch{
+		Id:                  newKillSwitchId(),
+		IssuedAtMs:          nowMs,
+		ExpiresAtMs:         targetExpires,
+		AllowEssentialApps:  allowEssential,
+		SuspendNonEssential: suspendNonEssential,
+		Reason:              trimmedReason,
+	}
+	msg := fmt.Sprintf("Engaged kill switch (%dm)", durationMin)
+	return applyImmediate(state, group, actor, "kill_switch_engage", "", msg, nowMs), nil
 }
 
 func RequestLanChange(state *model.ServerState, group *model.Group, allowLan bool, actor string, nowMs int64) Outcome {

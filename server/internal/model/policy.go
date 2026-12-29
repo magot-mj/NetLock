@@ -8,15 +8,16 @@ const (
 type PendingActionType string
 
 const (
-	ActionDecreaseDelay     PendingActionType = "decrease_delay"
-	ActionDeleteSchedule    PendingActionType = "delete_schedule"
-	ActionDisableSchedule   PendingActionType = "disable_schedule"
-	ActionLoosenSchedule    PendingActionType = "loosen_schedule"
-	ActionLoosenHardening   PendingActionType = "loosen_hardening"
-	ActionLoosenDns         PendingActionType = "loosen_dns"
-	ActionLoosenAllowedApps PendingActionType = "loosen_allowed_apps"
-	ActionLoosenLan         PendingActionType = "loosen_lan"
-	ActionLoosenDeviceGroup PendingActionType = "loosen_device_group"
+	ActionDecreaseDelay       PendingActionType = "decrease_delay"
+	ActionDeleteSchedule      PendingActionType = "delete_schedule"
+	ActionDisableSchedule     PendingActionType = "disable_schedule"
+	ActionLoosenSchedule      PendingActionType = "loosen_schedule"
+	ActionLoosenHardening     PendingActionType = "loosen_hardening"
+	ActionLoosenDns           PendingActionType = "loosen_dns"
+	ActionLoosenAllowedApps   PendingActionType = "loosen_allowed_apps"
+	ActionLoosenSuspendedApps PendingActionType = "loosen_suspended_apps"
+	ActionLoosenLan           PendingActionType = "loosen_lan"
+	ActionLoosenDeviceGroup   PendingActionType = "loosen_device_group"
 )
 
 type PendingAction struct {
@@ -64,12 +65,13 @@ func DefaultDnsConfig() DnsConfig {
 
 func DefaultPolicy() GroupPolicy {
 	return GroupPolicy{
-		DelayMinutes:    DefaultDelayMinutes,
-		Schedules:       map[string]Schedule{},
-		Hardening:       DefaultHardening(),
-		Dns:             DefaultDnsConfig(),
-		AllowedPackages: []string{},
-		AllowLan:        false,
+		DelayMinutes:      DefaultDelayMinutes,
+		Schedules:         map[string]Schedule{},
+		Hardening:         DefaultHardening(),
+		Dns:               DefaultDnsConfig(),
+		AllowedPackages:   []string{},
+		SuspendedPackages: []string{},
+		AllowLan:          false,
 	}
 }
 
@@ -87,6 +89,7 @@ func (p GroupPolicy) Clone() GroupPolicy {
 		out.Schedules[id] = sched.Clone()
 	}
 	out.AllowedPackages = cloneStrings(p.AllowedPackages)
+	out.SuspendedPackages = cloneStrings(p.SuspendedPackages)
 	return out
 }
 

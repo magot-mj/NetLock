@@ -5,6 +5,7 @@ package com.netlock.app.model
 import kotlinx.serialization.Serializable
 
 const val MAX_DELAY_MINUTES: Int = 1440
+const val MAX_KILL_SWITCH_MINUTES: Int = 43200
 const val DEFAULT_SCHEDULE_EXPIRY_DAYS: Int = 30
 const val MAX_SCHEDULE_EXPIRY_DAYS: Int = 90
 const val DAY_MS: Long = 86400000L
@@ -59,12 +60,24 @@ data class Schedule(
 )
 
 @Serializable
+data class RemoteKillSwitch(
+    val id: String = "",
+    val issuedAtMs: Long = 0L,
+    val expiresAtMs: Long = 0L,
+    val allowEssentialApps: Boolean = true,
+    val suspendNonEssential: Boolean = false,
+    val reason: String = "Remote Kill Switch"
+)
+
+@Serializable
 data class GroupPolicy(
     val delayMinutes: Int = 15,
     val schedules: Map<String, Schedule> = emptyMap(),
     val hardening: Hardening = Hardening(),
     val dns: DnsConfig = DnsConfig(),
     val allowedPackages: Set<String> = emptySet(),
+    val suspendedPackages: Set<String> = emptySet(),
+    val remoteKillSwitch: RemoteKillSwitch = RemoteKillSwitch(),
     val allowLan: Boolean = false
 )
 

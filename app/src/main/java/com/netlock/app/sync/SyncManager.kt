@@ -5,6 +5,7 @@ import android.os.Build
 import com.netlock.app.BuildConfig
 import com.netlock.app.data.PolicyRepository
 import com.netlock.app.domain.GroupSyncEngine
+import com.netlock.app.dpc.ProtectedPackages
 import com.netlock.app.model.DeviceHeartbeatRequest
 import com.netlock.app.model.SyncConfig
 import com.netlock.app.scheduler.PolicyEnforcer
@@ -78,7 +79,8 @@ object SyncManager {
                     deviceId = cfg.deviceId,
                     deviceName = cfg.deviceName,
                     appVersion = BuildConfig.VERSION_NAME,
-                    lastPulledRevision = cfg.lastKnownRevision
+                    lastPulledRevision = cfg.lastKnownRevision,
+                    installedApps = ProtectedPackages.getInstalledAppInfos(appContext)
                 )
                 val hbResult = TailscaleSyncClient.sendHeartbeat(cfg.serverUrl, hbRequest)
                 if (hbResult.isFailure) {
@@ -116,10 +118,10 @@ object SyncManager {
             )
             return pullResult.fold(
                 onSuccess = { response ->
-                    val nowMs = PolicyEnforcer.createClockSnapshot(appContext).epochMs
+                    val clock = PolicyEnforcer.createClockSnapshot(appContext)
                     var captured: SyncRunResult.Success? = null
                     repo.update { current ->
-                        val syncResult = GroupSyncEngine.applyPulledPolicy(current, response, nowMs)
+                        val syncResult = GroupSyncEngine.applyPulledPolicy(current, response, clock)
                         captured = SyncRunResult.Success(
                             groupId = syncResult.groupId,
                             groupName = syncResult.groupName,

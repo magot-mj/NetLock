@@ -9,6 +9,7 @@ import (
 	"netlock/server/internal/auth"
 	"netlock/server/internal/model"
 	"netlock/server/internal/store"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -695,7 +696,7 @@ func TestWebDashboardAuthAndCSRFCycle(t *testing.T) {
 }
 
 func TestDeviceOnlyHandlerAndHubFacade(t *testing.T) {
-	srv, clk := newTestServer(t, vancouverDate(t, 2026, 12, 14, 10, 0))
+	srv, _ := newTestServer(t, vancouverDate(t, 2026, 12, 14, 10, 0))
 	dh := srv.DeviceHandler()
 	h := srv.Handler()
 
@@ -720,51 +721,98 @@ func TestDeviceOnlyHandlerAndHubFacade(t *testing.T) {
 		}
 	}
 
-	// GET /hub/manifest returns id=netlock and 5 entities.
+	// Send heartbeat with installed apps and seed allowedPackages so manifest options get enriched.
+	if code := doJSON(t, h, http.MethodPost, "/v2/device/heartbeat", phonePeer, "", "", model.DeviceHeartbeatRequest{
+		DeviceId:   "dev-1",
+		DeviceName: "s23",
+		AppVersion: "2.2.0",
+		InstalledApps: []model.InstalledApp{
+			{PackageName: "com.google.android.youtube", Label: "YouTube"},
+			{PackageName: "com.maps", Label: "Maps"},
+		},
+	}, nil); code != http.StatusOK {
+		t.Fatalf("POST heartbeat with installedApps = %d, want 200", code)
+	}
+	srv.mu.Lock()
+	srv.state.Groups["default"].Policy.AllowedPackages = []string{"com.maps", "com.notes"}
+	srv.mu.Unlock()
+
+	// GET /hub/manifest returns id=netlock with 6 RO + 4 all + 4 default = 14 entities.
 	var manifest hubManifest
 	if code := doJSON(t, h, http.MethodGet, "/hub/manifest", loopbackPeer, "", "", nil, &manifest); code != http.StatusOK {
 		t.Fatalf("GET /hub/manifest = %d, want 200", code)
 	}
-	if manifest.Id != "netlock" || len(manifest.Entities) != 5 {
-		t.Fatalf("manifest = %+v, want id=netlock with 5 entities", manifest)
+	if manifest.Id != "netlock" || len(manifest.Entities) != 6+4+4 {
+		t.Fatalf("manifest = %+v, want id=netlock with 14 entities (6 ro + 4 all + 4 default)", manifest)
+	}
+	var sawDefaultLock, sawYouTube, sawMapsLabel, sawNotesFallback bool
+	for _, ent := range manifest.Entities {
+		if strings.HasPrefix(ent.Id, "device.") || strings.HasPrefix(ent.Id, "group.") {
+			t.Fatalf("unexpected prefixed entity in manifest: %s", ent.Id)
+		}
+		if ent.Id == "default.lock" {
+			sawDefaultLock = true
+			if len(ent.PathLabels) != 2 || ent.PathLabels[0] != "Default" || ent.PathLabels[1] != "Lock" {
+				t.Fatalf("unexpected pathLabels for default.lock: %v", ent.PathLabels)
+			}
+		}
+		if ent.Id == "default.suspend" {
+			for _, opt := range ent.Options {
+				if opt.Value == "com.google.android.youtube" && opt.Label == "YouTube" {
+					sawYouTube = true
+				}
+			}
+		}
+		if ent.Id == "default.restrict" {
+			for _, opt := range ent.Options {
+				if opt.Value == "com.maps" && opt.Label == "Maps" {
+					sawMapsLabel = true
+				}
+				if opt.Value == "com.notes" && opt.Label == "com.notes" {
+					sawNotesFallback = true
+				}
+			}
+		}
+	}
+	if !sawDefaultLock || !sawYouTube || !sawMapsLabel || !sawNotesFallback {
+		t.Fatalf("manifest check failed: lock=%v yt=%v maps=%v notes=%v", sawDefaultLock, sawYouTube, sawMapsLabel, sawNotesFallback)
 	}
 
-	// Add a schedule covering 09:00-12:00, then disable it after advancing? Even simpler:
-	// insert disabled schedule via state, verify state counts & enable_all_schedules command.
-	nowMs := clk.NowMs()
-	sched := model.Schedule{
-		Id:               "focus",
-		Name:             "Focus",
-		Enabled:          false,
-		DaysOfWeek:       []int{1, 2, 3, 4, 5, 6, 7},
-		StartMin:         9 * 60,
-		EndMin:           12 * 60,
-		BlockAllInternet: true,
-		ExpiresAtMs:      nowMs + model.DefaultScheduleExpiryMs,
+	// Reserved group ID "all" must be rejected.
+	if code := doJSON(t, h, http.MethodPost, "/v2/admin/groups", loopbackPeer, "", "", model.CreateGroupRequest{Id: "all", Name: "all"}, nil); code != http.StatusBadRequest {
+		t.Fatalf("create reserved group %q = %d, want 400", "all", code)
 	}
-	srv.mu.Lock()
-	srv.state.Groups["default"].Policy.Schedules[sched.Id] = sched
-	srv.mu.Unlock()
 
 	var st hubState
 	if code := doJSON(t, h, http.MethodGet, "/hub/state", loopbackPeer, "", "", nil, &st); code != http.StatusOK {
 		t.Fatalf("GET /hub/state = %d, want 200", code)
 	}
-	if st.Values["active_schedules"] != float64(0) || st.Values["devices_total"] != float64(1) || st.Values["groups_total"] != float64(1) {
+	if st.Values["devices_total"] != float64(1) || st.Values["groups_total"] != float64(1) || st.Values["internet_blocked"] != false || st.Values["kill_switch_min_left"] != float64(0) {
 		t.Fatalf("unexpected initial hub state values: %+v", st.Values)
 	}
 
-	// Unknown/read-only entity -> ok: false, outcome: rejected.
-	var badRes hubCommandResult
-	if code := doJSON(t, h, http.MethodPost, "/hub/command", loopbackPeer, "", "", hubCommandRequest{Entity: "devices_total", Value: 0}, &badRes); code != http.StatusOK {
-		t.Fatalf("POST /hub/command bad = %d, want 200", code)
-	}
-	if badRes.Ok || badRes.Outcome != "rejected" {
-		t.Fatalf("bad command result = %+v, want ok=false outcome=rejected", badRes)
+	// Unknown/read-only/per-device/dropped entities -> ok: false, outcome: rejected.
+	for _, bad := range []string{
+		"devices_total",
+		"device.dev-1.lock",
+		"group.default.lock",
+		"group.missing.lock",
+		"enable_all_schedules",
+		"all.enable_all_schedules",
+		"default.lock_safe_hardening",
+		"default.cancel_all_pending",
+	} {
+		var badRes hubCommandResult
+		if code := doJSON(t, h, http.MethodPost, "/hub/command", loopbackPeer, "", "", hubCommandRequest{Entity: bad, Value: 15}, &badRes); code != http.StatusOK {
+			t.Fatalf("POST /hub/command %s = %d, want 200", bad, code)
+		}
+		if badRes.Ok || badRes.Outcome != "rejected" {
+			t.Fatalf("bad command %s result = %+v, want ok=false outcome=rejected", bad, badRes)
+		}
 	}
 
-	// enable_all_schedules -> applied immediately with clean hub: actor.
-	reqBody, _ := json.Marshal(hubCommandRequest{Entity: "enable_all_schedules"})
+	// Hub actor header cleanly propagated without "cli:" prefix.
+	reqBody, _ := json.Marshal(hubCommandRequest{Entity: "default.suspend", Value: "com.video"})
 	req := httptest.NewRequest(http.MethodPost, "/hub/command", bytes.NewReader(reqBody))
 	req.RemoteAddr = loopbackPeer
 	req.Header.Set("Content-Type", "application/json")
@@ -772,22 +820,56 @@ func TestDeviceOnlyHandlerAndHubFacade(t *testing.T) {
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("POST /hub/command enable_all_schedules = %d body=%s", rec.Code, rec.Body.String())
+		t.Fatalf("POST /hub/command default.suspend = %d body=%s", rec.Code, rec.Body.String())
 	}
-	var okRes hubCommandResult
-	if err := json.Unmarshal(rec.Body.Bytes(), &okRes); err != nil {
+	var cmdRes hubCommandResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &cmdRes); err != nil {
 		t.Fatalf("decode hubCommandResult: %v", err)
 	}
-	if !okRes.Ok || okRes.Outcome != "applied" || okRes.State.Values["active_schedules"] != float64(1) {
-		t.Fatalf("enable_all_schedules result = %+v", okRes)
+	if !cmdRes.Ok || cmdRes.Outcome != "applied" {
+		t.Fatalf("suspend failed: %+v", cmdRes)
 	}
 
 	events, err := srv.store.ReadAuditTail("default", 5)
 	if err != nil || len(events) == 0 {
 		t.Fatalf("ReadAuditTail err=%v len=%d", err, len(events))
 	}
-	last := events[len(events)-1]
-	if last.Actor != "hub:ts:idea-s3" {
+	if last := events[len(events)-1]; last.Actor != "hub:ts:idea-s3" {
 		t.Fatalf("audit actor = %q, want %q", last.Actor, "hub:ts:idea-s3")
+	}
+
+	doJSON(t, h, http.MethodPost, "/hub/command", loopbackPeer, "", "", hubCommandRequest{Entity: "default.restrict", Value: "com.maps"}, &cmdRes)
+	if !cmdRes.Ok || cmdRes.Outcome != "applied" {
+		t.Fatalf("restrict failed: %+v", cmdRes)
+	}
+	doJSON(t, h, http.MethodPost, "/hub/command", loopbackPeer, "", "", hubCommandRequest{Entity: "default.focus", Value: 45}, &cmdRes)
+	if !cmdRes.Ok || cmdRes.Outcome != "applied" || cmdRes.State.Values["internet_blocked"] != true || cmdRes.State.Values["kill_switch_min_left"] != float64(45) {
+		t.Fatalf("focus failed: %+v", cmdRes)
+	}
+	// Extending 45m focus to 60m via default.lock keeps suspendNonEssential=true.
+	doJSON(t, h, http.MethodPost, "/hub/command", loopbackPeer, "", "", hubCommandRequest{Entity: "default.lock", Value: 60}, &cmdRes)
+	if !cmdRes.Ok || cmdRes.Outcome != "applied" || cmdRes.State.Values["kill_switch_min_left"] != float64(60) {
+		t.Fatalf("default.lock extend failed: %+v", cmdRes)
+	}
+
+	var grp model.Group
+	doJSON(t, h, http.MethodGet, "/v2/admin/groups/default", loopbackPeer, "", "", nil, &grp)
+	if !grp.Policy.RemoteKillSwitch.AllowEssentialApps || !grp.Policy.RemoteKillSwitch.SuspendNonEssential {
+		t.Fatalf("focus must keep allowEssentialApps=true and suspendNonEssential=true: %+v", grp.Policy.RemoteKillSwitch)
+	}
+	if len(grp.Policy.SuspendedPackages) != 1 || grp.Policy.SuspendedPackages[0] != "com.video" {
+		t.Fatalf("unexpected suspendedPackages: %v", grp.Policy.SuspendedPackages)
+	}
+	if len(grp.Policy.AllowedPackages) != 1 || grp.Policy.AllowedPackages[0] != "com.notes" {
+		t.Fatalf("unexpected allowedPackages: %v", grp.Policy.AllowedPackages)
+	}
+
+	// Native admin endpoints for suspended-apps and kill-switch.
+	var mut model.MutationResult
+	if code := doJSON(t, h, http.MethodPut, "/v2/admin/groups/default/suspended-apps", loopbackPeer, "", "", model.SetAppsRequest{Mode: "add", Packages: []string{"com.social"}}, &mut); code != http.StatusOK || mut.Outcome != "applied" {
+		t.Fatalf("PUT suspended-apps = %d res=%+v", code, mut)
+	}
+	if code := doJSON(t, h, http.MethodPost, "/v2/admin/groups/default/kill-switch", loopbackPeer, "", "", model.SetKillSwitchRequest{DurationMinutes: 90, Reason: "Admin"}, &mut); code != http.StatusOK || mut.Outcome != "applied" {
+		t.Fatalf("POST kill-switch = %d res=%+v", code, mut)
 	}
 }

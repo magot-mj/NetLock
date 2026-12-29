@@ -16,10 +16,11 @@ type DevicePolicyResponse struct {
 }
 
 type DeviceHeartbeatRequest struct {
-	DeviceId           string `json:"deviceId"`
-	DeviceName         string `json:"deviceName"`
-	AppVersion         string `json:"appVersion"`
-	LastPulledRevision *int64 `json:"lastPulledRevision"`
+	DeviceId           string         `json:"deviceId"`
+	DeviceName         string         `json:"deviceName"`
+	AppVersion         string         `json:"appVersion"`
+	LastPulledRevision *int64         `json:"lastPulledRevision"`
+	InstalledApps      []InstalledApp `json:"installedApps,omitempty"`
 }
 
 type AdminStatusResponse struct {
@@ -54,6 +55,13 @@ type SetAppsRequest struct {
 
 type SetLanRequest struct {
 	AllowLan bool `json:"allowLan"`
+}
+
+type SetKillSwitchRequest struct {
+	DurationMinutes     int    `json:"durationMinutes"`
+	AllowEssentialApps  *bool  `json:"allowEssentialApps,omitempty"`
+	SuspendNonEssential bool   `json:"suspendNonEssential,omitempty"`
+	Reason              string `json:"reason,omitempty"`
 }
 
 type AssignDeviceGroupRequest struct {

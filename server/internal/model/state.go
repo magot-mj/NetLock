@@ -14,13 +14,19 @@ type Group struct {
 	PendingQueue []PendingChange `json:"pendingQueue"`
 }
 
+type InstalledApp struct {
+	PackageName string `json:"packageName"`
+	Label       string `json:"label"`
+}
+
 type Device struct {
-	Id                 string `json:"id"`
-	Name               string `json:"name"`
-	GroupId            string `json:"groupId"`
-	AppVersion         string `json:"appVersion"`
-	LastSeenMs         int64  `json:"lastSeenMs"`
-	LastPulledRevision int64  `json:"lastPulledRevision"`
+	Id                 string         `json:"id"`
+	Name               string         `json:"name"`
+	GroupId            string         `json:"groupId"`
+	AppVersion         string         `json:"appVersion"`
+	LastSeenMs         int64          `json:"lastSeenMs"`
+	LastPulledRevision int64          `json:"lastPulledRevision"`
+	InstalledApps      []InstalledApp `json:"installedApps,omitempty"`
 }
 
 type ServerState struct {

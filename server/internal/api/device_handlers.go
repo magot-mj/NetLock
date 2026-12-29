@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"netlock/server/internal/model"
+	"sort"
 	"strings"
 )
 
@@ -100,6 +101,9 @@ func (s *Server) handleDeviceHeartbeat(w http.ResponseWriter, r *http.Request) {
 	if req.LastPulledRevision != nil && *req.LastPulledRevision >= 0 {
 		dev.LastPulledRevision = *req.LastPulledRevision
 	}
+	if req.InstalledApps != nil {
+		dev.InstalledApps = normalizeInstalledApps(req.InstalledApps)
+	}
 	grp := s.state.Groups[dev.GroupId]
 
 	var events []model.AuditEvent
@@ -161,4 +165,40 @@ func (s *Server) touchDeviceLocked(deviceId, deviceName, appVersion string, nowM
 		dev.GroupId = model.DefaultGroupId
 	}
 	return dev, false
+}
+
+const maxInstalledApps = 500
+
+func normalizeInstalledApps(raw []model.InstalledApp) []model.InstalledApp {
+	seen := make(map[string]model.InstalledApp, len(raw))
+	for _, item := range raw {
+		pkg := strings.TrimSpace(item.PackageName)
+		if pkg == "" || strings.ContainsAny(pkg, " \t\r\n") || !strings.Contains(pkg, ".") {
+			continue
+		}
+		label := strings.TrimSpace(item.Label)
+		if label == "" {
+			label = pkg
+		}
+		if existing, ok := seen[pkg]; ok && existing.Label != pkg {
+			continue
+		}
+		seen[pkg] = model.InstalledApp{PackageName: pkg, Label: label}
+	}
+	out := make([]model.InstalledApp, 0, len(seen))
+	for _, app := range seen {
+		out = append(out, app)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		li := strings.ToLower(out[i].Label)
+		lj := strings.ToLower(out[j].Label)
+		if li != lj {
+			return li < lj
+		}
+		return out[i].PackageName < out[j].PackageName
+	})
+	if len(out) > maxInstalledApps {
+		out = out[:maxInstalledApps]
+	}
+	return out
 }

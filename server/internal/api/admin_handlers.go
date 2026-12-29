@@ -98,6 +98,10 @@ func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "group id must be 1..48 chars of [a-z0-9_-]")
 		return
 	}
+	if id == "all" {
+		writeError(w, http.StatusBadRequest, "group id is reserved")
+		return
+	}
 	name := strings.TrimSpace(req.Name)
 	if name == "" {
 		name = id
@@ -269,6 +273,34 @@ func (s *Server) handleSetApps(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mutateGroup(w, r, func(grp *model.Group, actor string, nowMs int64) (policy.Outcome, int, error) {
 		out, err := policy.RequestAllowedAppsChange(s.state, grp, req.Mode, req.Packages, actor, nowMs)
+		return out, http.StatusBadRequest, err
+	})
+}
+
+func (s *Server) handleSetSuspendedApps(w http.ResponseWriter, r *http.Request) {
+	var req model.SetAppsRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.mutateGroup(w, r, func(grp *model.Group, actor string, nowMs int64) (policy.Outcome, int, error) {
+		out, err := policy.RequestSuspendedAppsChange(s.state, grp, req.Mode, req.Packages, actor, nowMs)
+		return out, http.StatusBadRequest, err
+	})
+}
+
+func (s *Server) handleGroupKillSwitch(w http.ResponseWriter, r *http.Request) {
+	var req model.SetKillSwitchRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	allowEss := true
+	if req.AllowEssentialApps != nil {
+		allowEss = *req.AllowEssentialApps
+	}
+	s.mutateGroup(w, r, func(grp *model.Group, actor string, nowMs int64) (policy.Outcome, int, error) {
+		out, err := policy.RequestGroupKillSwitch(s.state, grp, req.DurationMinutes, allowEss, req.SuspendNonEssential, req.Reason, actor, nowMs)
 		return out, http.StatusBadRequest, err
 	})
 }

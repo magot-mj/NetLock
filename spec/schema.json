@@ -9,6 +9,12 @@
       "value": "1440"
     },
     {
+      "goName": "MaxKillSwitchMinutes",
+      "ktName": "MAX_KILL_SWITCH_MINUTES",
+      "type": "int",
+      "value": "43200"
+    },
+    {
       "goName": "DefaultScheduleExpiryDays",
       "ktName": "DEFAULT_SCHEDULE_EXPIRY_DAYS",
       "type": "int",
@@ -95,6 +101,17 @@
       ]
     },
     {
+      "name": "RemoteKillSwitch",
+      "fields": [
+        { "name": "id", "type": "string", "ktDefault": "\"\"" },
+        { "name": "issuedAtMs", "type": "int64", "ktDefault": "0L" },
+        { "name": "expiresAtMs", "type": "int64", "ktDefault": "0L" },
+        { "name": "allowEssentialApps", "type": "bool", "ktDefault": "true" },
+        { "name": "suspendNonEssential", "type": "bool", "ktDefault": "false" },
+        { "name": "reason", "type": "string", "ktDefault": "\"Remote Kill Switch\"" }
+      ]
+    },
+    {
       "name": "GroupPolicy",
       "fields": [
         { "name": "delayMinutes", "type": "int", "ktDefault": "15" },
@@ -102,6 +119,8 @@
         { "name": "hardening", "type": "Hardening", "ktDefault": "Hardening()" },
         { "name": "dns", "type": "DnsConfig", "ktDefault": "DnsConfig()" },
         { "name": "allowedPackages", "type": "set<string>", "ktDefault": "emptySet()" },
+        { "name": "suspendedPackages", "type": "set<string>", "ktDefault": "emptySet()" },
+        { "name": "remoteKillSwitch", "type": "RemoteKillSwitch", "ktDefault": "RemoteKillSwitch()" },
         { "name": "allowLan", "type": "bool", "ktDefault": "false" }
       ]
     },

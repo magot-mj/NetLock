@@ -354,7 +354,7 @@ object PolicyEvaluator {
         }
         val desiredSuspendedPackages = allActiveSchedules
             .flatMap { it.blockedPackages }
-            .toSet() + localCustomSuspended
+            .toSet() + localCustomSuspended + groupSnapshot?.policy?.suspendedPackages.orEmpty()
 
         // Effective policy = stricter(group, local); see docs for LAN & essential-app pool rationale.
         val effectiveAllowedPool = working.allowedPackages +

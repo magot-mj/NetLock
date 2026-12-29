@@ -4,6 +4,7 @@ package model
 
 const (
 	MaxDelayMinutes           int   = 1440
+	MaxKillSwitchMinutes      int   = 43200
 	DefaultScheduleExpiryDays int   = 30
 	MaxScheduleExpiryDays     int   = 90
 	DayMs                     int64 = 86400000
@@ -57,13 +58,24 @@ type Schedule struct {
 	UpdatedAtMs         int64    `json:"updatedAtMs"`
 }
 
+type RemoteKillSwitch struct {
+	Id                  string `json:"id"`
+	IssuedAtMs          int64  `json:"issuedAtMs"`
+	ExpiresAtMs         int64  `json:"expiresAtMs"`
+	AllowEssentialApps  bool   `json:"allowEssentialApps"`
+	SuspendNonEssential bool   `json:"suspendNonEssential"`
+	Reason              string `json:"reason"`
+}
+
 type GroupPolicy struct {
-	DelayMinutes    int                 `json:"delayMinutes"`
-	Schedules       map[string]Schedule `json:"schedules"`
-	Hardening       Hardening           `json:"hardening"`
-	Dns             DnsConfig           `json:"dns"`
-	AllowedPackages []string            `json:"allowedPackages"`
-	AllowLan        bool                `json:"allowLan"`
+	DelayMinutes      int                 `json:"delayMinutes"`
+	Schedules         map[string]Schedule `json:"schedules"`
+	Hardening         Hardening           `json:"hardening"`
+	Dns               DnsConfig           `json:"dns"`
+	AllowedPackages   []string            `json:"allowedPackages"`
+	SuspendedPackages []string            `json:"suspendedPackages"`
+	RemoteKillSwitch  RemoteKillSwitch    `json:"remoteKillSwitch"`
+	AllowLan          bool                `json:"allowLan"`
 }
 
 type HealthResponse struct {

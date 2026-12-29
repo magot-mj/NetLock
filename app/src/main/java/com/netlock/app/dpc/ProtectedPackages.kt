@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.Telephony
 import android.view.inputmethod.InputMethodManager
+import com.netlock.app.model.InstalledApp
 
 object ProtectedPackages {
 
@@ -99,6 +100,36 @@ object ProtectedPackages {
             }
             .map { it.packageName }
             .toSet()
+    }
+
+    fun getInstalledAppInfos(context: Context): List<InstalledApp> {
+        val pm = context.packageManager
+        val protected = getProtectedSet(context)
+        val installed = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0L))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getInstalledApplications(0)
+            }
+        }.getOrDefault(emptyList())
+
+        return installed.asSequence()
+            .filter { info ->
+                info.packageName !in protected &&
+                    (pm.getLaunchIntentForPackage(info.packageName) != null ||
+                        (info.flags and ApplicationInfo.FLAG_SYSTEM) == 0)
+            }
+            .distinctBy { it.packageName }
+            .map { info ->
+                val label = runCatching { pm.getApplicationLabel(info)?.toString()?.trim() }
+                    .getOrNull()
+                    .orEmpty()
+                    .ifBlank { info.packageName }
+                InstalledApp(packageName = info.packageName, label = label)
+            }
+            .sortedWith(compareBy({ it.label.lowercase() }, { it.packageName }))
+            .toList()
     }
 
     private fun resolveDefaultPackage(pm: PackageManager, intent: Intent): String? {
