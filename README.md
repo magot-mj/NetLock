@@ -1,13 +1,13 @@
 # NetLock — Android Device Owner Productivity & Internet Lock (Andoff Replacement)
 
-NetLock is a from-scratch Kotlin + Jetpack Compose Android app (`v1.1.0`) built for **Device Owner (Android Enterprise DPC)** enforcement on **Samsung One UI** (Android 10+ / One UI 2+), paired with a zero-dependency **Go `v2.1.0` Server-Authoritative Group Master** over Tailscale.
+NetLock is a from-scratch Kotlin + Jetpack Compose Android app (`v2.2.0`, `versionCode = 3`) built for **Device Owner (Android Enterprise DPC)** enforcement on **Samsung One UI** (Android 10+ / One UI 2+), paired with a zero-dependency **Go `v2.2.0` Server-Authoritative Group Master** over Tailscale (standalone web dashboard + embedded Hub `esmodule` + tighten-only Hub Class A facade).
 
 ## Documentation
 
-- **[App Usage Documentation (User Guide)](docs/USER_GUIDE.md)** — Samsung One UI ADB provisioning, screen-by-screen walkthrough, Group vs. Local policy rules, Fedora Go server `systemd` setup, safe Device Owner release, and troubleshooting.
+- **[App Usage Documentation (User Guide)](docs/USER_GUIDE.md)** — Samsung One UI ADB provisioning, screen-by-screen walkthrough, Web Dashboard & CLI controls (including Remote Kill Switch & Frozen Apps), Fedora Go server `systemd` setup, safe Device Owner release, and troubleshooting.
 - **[App Development Documentation (Developer Guide)](docs/DEVELOPER_GUIDE.md)** — Architecture, data flow, Device Protected Storage `.bak` recovery, `spec/` schema generator & shared conformance suite, `./dev.sh` workflow, DPC & Blackhole VPN internals, and `/v2/device/*` sync protocol.
-- **[Go Server Architecture (v2 Design)](docs/SERVER_DESIGN.md)** — Server-Authoritative Group Master (`netlock/server/`), isolated device groups, FIFO anti-bypass queue, dual-listener auth, and CLI spec.
-- **[Feature Roadmap](docs/ROADMAP.md)** — Completed `v1.1.0` features and planned future triggers/block actions.
+- **[Go Server Architecture (v2 Design)](docs/SERVER_DESIGN.md)** — Server-Authoritative Group Master (`netlock/server/`), isolated device groups, FIFO anti-bypass queue, Remote Kill Switch & Frozen Apps, Hub Class A facade, Web Dashboard, dual-listener auth, and CLI spec.
+- **[Feature Roadmap](docs/ROADMAP.md)** — Completed `v2.2.0` features and planned future triggers/block actions.
 
 ## Security & Anti-Bypass Model
 
@@ -17,17 +17,20 @@ NetLock follows the Andoff / Pluckeye golden rule:
 - **Strict Serial FIFO Pending Queue** — only `#1` (`ACTIVE`) counts down; items `#2+` stay `QUEUED (paused)` until the item ahead completes or is cancelled, blocking bulk parallel loosening.
 - **Active-Schedule Lock-In** — disabling, deleting, or loosening an active bounded schedule waits until `max(normalDelayEnd, currentActiveWindowEnd)` even when `delayMinutes == 0` (continuous 24/7 schedules remain editable).
 - **Safety Caps & Expiry** — Kill Switch max **30 days (`43,200 min`)**, delay max **24 hours (`1,440 min`)**, and finite schedule expiry in **`1..90` days (default `30` days)** with one-click reactivation.
-- **One-Tap Whole-Internet Kill Switch** — engages an **Always-On Blackhole VPN** (`BlackholeVpnService`) that sinks all IPv4 (`0.0.0.0/0`) and IPv6 (`::/0`) traffic on RFC 2544/3849 TUN addresses, forces Private DNS Off when no essential apps bypass, defaults `Allow essential` **on** (one-way tighten `true → false`), and offers opt-in `Suspend others`. **Kill Switches are strictly local and never sync.**
+- **One-Tap Whole-Internet Kill Switch (Local + Remote Group)** — engages an **Always-On Blackhole VPN** (`BlackholeVpnService`) that sinks all IPv4 (`0.0.0.0/0`) and IPv6 (`::/0`) traffic on RFC 2544/3849 TUN addresses, forces Private DNS Off when no essential apps bypass, defaults `Allow essential` **on** (one-way tighten `true → false`), and offers opt-in `Suspend others` (**Focus** mode). In `v2.2.0`, admins can also engage/extend a **group-scoped Remote Kill Switch** from the Web Dashboard, CLI (`netlock ctl lock`), or Hub automations — merged monotonically onto devices on sync.
+- **Persistent Frozen Apps (`SuspendedPackages`)** — OS-level `setPackagesSuspended` app freeze lists on group policy: freezing applies immediately; unfreezing queues behind `effectiveDelayMinutes`. Enriched with friendly app labels and autocomplete from the `installedApps` catalog reported on Android heartbeats.
 - **Opt-In LAN Bypass (API 33+)** — `allowLan` (default `false`) excludes RFC 1918, link-local, multicast, broadcast, and ULA subnets via `excludeRoute()` so local tools keep working during internet locks.
 - **Monotonic Tamper-Resistant Timers** — remaining time uses `max(wallRemaining, monotonicElapsedRemaining)` anchored by `BOOT_COUNT` and clamped to `0..durationMs` so neither clock jumps nor cold-boot RTC resets cheat or inflate timers.
 
-## Server-Authoritative Group Sync (`v1.1.0` + Go `v2.1.0`)
+## Server-Authoritative Group Sync (`v2.2.0`, Synchronized Go + Android)
 
-The Go server ([server/](server/)) is the sole authority for **group policies** and **device-to-group assignments**. Phones are read-only subscribers for their assigned group over `/v2/device/*` and remain autonomous owners of their own **local rules** and **Kill Switches**.
+The Go server ([server/](server/)) is the sole authority for **group policies** and **device-to-group assignments**. Phones are read-only subscribers for their assigned group over `/v2/device/*` and remain autonomous owners of their own **local rules** and **local Kill Switches**.
 
 On every evaluation, the phone computes `effective(group, local)`:
 - `delayMinutes`: `max(local, group)`
 - `schedules`: union (local evaluated in device TZ, group in `group.timezone`)
+- `remoteKillSwitch`: merged monotonically with local Kill Switch (stricter expiry/flags win)
+- `suspendedPackages`: union of group frozen apps + active schedule blocklists
 - `hardening`: bitwise OR per flag
 - `dns`: stricter mode (`OFF < SYSTEM_DEFAULT < LOCKED_HOST`)
 - `allowLan`: `local || group` (local `false → true` still waits out `effectiveDelayMinutes`)
@@ -37,7 +40,7 @@ Group changes use a **single 1× delay** on the Fedora server (phones track `(gr
 
 ### Running the Go Server on Your Fedora Host
 
-Manage the zero-dependency Go `v2.1.0` server ([server/](server/)) with `./dev.sh`:
+Manage the zero-dependency Go `v2.2.0` server ([server/](server/)) with `./dev.sh`:
 
 ```sh
 ./dev.sh build          # Checks schema gen, builds ~/.local/bin/netlock + app-release.apk

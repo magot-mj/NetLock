@@ -72,6 +72,10 @@ func dispatch(c *Client, cmd string, args []string, asJSON bool, out io.Writer) 
 		return runHardening(c, args, asJSON, out)
 	case "apps":
 		return runApps(c, args, asJSON, out)
+	case "suspended":
+		return runSuspended(c, args, asJSON, out)
+	case "lock":
+		return runLock(c, args, asJSON, out)
 	case "schedule":
 		return runSchedule(c, args, asJSON, out)
 	case "pending":
@@ -96,9 +100,10 @@ func runStatus(c *Client, asJSON bool, out io.Writer) error {
 	fmt.Fprintf(out, "GROUPS (%d):\n", len(resp.Groups))
 	for _, id := range sortedGroupIds(resp.Groups) {
 		g := resp.Groups[id]
-		fmt.Fprintf(out, "  %-14s  delay=%dm  schedules=%d  pending=%d  lan=%v  apps=%d  tz=%s\n",
+		lockStr := formatLockSummary(g.Policy.RemoteKillSwitch, resp.ServerTimeMs)
+		fmt.Fprintf(out, "  %-14s  delay=%dm  schedules=%d  pending=%d  lan=%v  apps=%d  frozen=%d%s  tz=%s\n",
 			g.Id, g.Policy.DelayMinutes, len(g.Policy.Schedules), len(g.PendingQueue),
-			g.Policy.AllowLan, len(g.Policy.AllowedPackages), g.Timezone)
+			g.Policy.AllowLan, len(g.Policy.AllowedPackages), len(g.Policy.SuspendedPackages), lockStr, g.Timezone)
 	}
 
 	fmt.Fprintf(out, "\nDEVICES (%d):\n", len(resp.Devices))
@@ -145,6 +150,20 @@ func runGroup(c *Client, args []string, asJSON bool, out io.Writer) error {
 		fmt.Fprintf(out, "Delay: %dm  |  AllowLAN: %v  |  DNS: %s (%s)\n",
 			grp.Policy.DelayMinutes, grp.Policy.AllowLan, grp.Policy.Dns.Mode, grp.Policy.Dns.Hostname)
 		fmt.Fprintf(out, "Allowed Apps (%d): %s\n", len(grp.Policy.AllowedPackages), strings.Join(grp.Policy.AllowedPackages, ", "))
+		fmt.Fprintf(out, "Frozen Apps (%d): %s\n", len(grp.Policy.SuspendedPackages), strings.Join(grp.Policy.SuspendedPackages, ", "))
+		nowMs := time.Now().UnixMilli()
+		if grp.Policy.RemoteKillSwitch.ExpiresAtMs > nowMs {
+			ks := grp.Policy.RemoteKillSwitch
+			mode := "Lock"
+			if ks.SuspendNonEssential {
+				mode = "Focus"
+			}
+			remMin := (ks.ExpiresAtMs - nowMs + 59_999) / 60_000
+			fmt.Fprintf(out, "Kill Switch: %s  |  remaining=%dm  |  until=%s  |  allowEssential=%v  |  reason=%q\n",
+				mode, remMin, formatMs(ks.ExpiresAtMs), ks.AllowEssentialApps, ks.Reason)
+		} else {
+			fmt.Fprintln(out, "Kill Switch: off")
+		}
 		fmt.Fprintf(out, "Schedules: %d  |  Pending: %d\n", len(grp.Policy.Schedules), len(grp.PendingQueue))
 		return nil
 
@@ -393,6 +412,97 @@ func runApps(c *Client, args []string, asJSON bool, out io.Writer) error {
 		return err
 	}
 	return printMutation(out, asJSON, res)
+}
+
+func runSuspended(c *Client, args []string, asJSON bool, out io.Writer) error {
+	if len(args) == 0 {
+		return usageErrorf("usage: netlock ctl suspended <list|add|remove|replace> [--group default] [pkg...]")
+	}
+	sub := args[0]
+	fs := flag.NewFlagSet("suspended "+sub, flag.ContinueOnError)
+	group := fs.String("group", model.DefaultGroupId, "Target group ID")
+	pkgs, err := parseFlagsInterspersed(fs, args[1:])
+	if err != nil {
+		return err
+	}
+
+	if sub == "list" {
+		var grp model.Group
+		if err := c.GetJSON("/v2/admin/groups/"+url.PathEscape(*group), &grp); err != nil {
+			return err
+		}
+		if asJSON {
+			return printJSON(out, grp.Policy.SuspendedPackages)
+		}
+		if len(grp.Policy.SuspendedPackages) == 0 {
+			fmt.Fprintln(out, "(none)")
+			return nil
+		}
+		for _, pkg := range grp.Policy.SuspendedPackages {
+			fmt.Fprintln(out, pkg)
+		}
+		return nil
+	}
+
+	if sub != "add" && sub != "remove" && sub != "replace" {
+		return usageErrorf("unknown suspended subcommand %q", sub)
+	}
+	if (sub == "add" || sub == "remove") && len(pkgs) == 0 {
+		return usageErrorf("at least one package name is required")
+	}
+	path := "/v2/admin/groups/" + url.PathEscape(*group) + "/suspended-apps"
+	var res model.MutationResult
+	if err := c.SendJSON(http.MethodPut, path, model.SetAppsRequest{Mode: sub, Packages: pkgs}, &res); err != nil {
+		return err
+	}
+	return printMutation(out, asJSON, res)
+}
+
+func runLock(c *Client, args []string, asJSON bool, out io.Writer) error {
+	fs := flag.NewFlagSet("lock", flag.ContinueOnError)
+	group := fs.String("group", model.DefaultGroupId, "Target group ID")
+	focus := fs.Bool("focus", false, "Also freeze non-essential apps (Focus mode)")
+	noEssential := fs.Bool("no-essential", false, "Block essential apps as well")
+	reason := fs.String("reason", "", "Optional reason recorded in audit log")
+	pos, err := parseFlagsInterspersed(fs, args)
+	if err != nil {
+		return err
+	}
+	if len(pos) != 1 {
+		return usageErrorf("usage: netlock ctl lock <minutes> [--group default] [--focus] [--no-essential] [--reason \"...\"]")
+	}
+	mins, err := strconv.Atoi(pos[0])
+	if err != nil || mins < 1 || mins > model.MaxKillSwitchMinutes {
+		return usageErrorf("minutes must be an integer between 1 and %d", model.MaxKillSwitchMinutes)
+	}
+	allowEss := !*noEssential
+	req := model.SetKillSwitchRequest{
+		DurationMinutes:     mins,
+		AllowEssentialApps:  &allowEss,
+		SuspendNonEssential: *focus,
+		Reason:              *reason,
+	}
+	path := "/v2/admin/groups/" + url.PathEscape(*group) + "/kill-switch"
+	var res model.MutationResult
+	if err := c.SendJSON(http.MethodPost, path, req, &res); err != nil {
+		return err
+	}
+	return printMutation(out, asJSON, res)
+}
+
+func formatLockSummary(ks model.RemoteKillSwitch, nowMs int64) string {
+	if ks.ExpiresAtMs <= nowMs {
+		return ""
+	}
+	mode := "lock"
+	if ks.SuspendNonEssential {
+		mode = "focus"
+	}
+	remMin := (ks.ExpiresAtMs - nowMs + 59_999) / 60_000
+	if !ks.AllowEssentialApps {
+		return fmt.Sprintf("  %s=%dm(no-essential)", mode, remMin)
+	}
+	return fmt.Sprintf("  %s=%dm", mode, remMin)
 }
 
 func runSchedule(c *Client, args []string, asJSON bool, out io.Writer) error {
@@ -854,5 +964,7 @@ func sortedDeviceIds(m map[string]*model.Device) []string {
 }
 
 func printUsage(w io.Writer) {
-	fmt.Fprintln(w, "Usage: netlock ctl [--server URL] [--token TOKEN] [--json] <status|group|device|delay|lan|dns|hardening|apps|schedule|pending|audit> ...")
+	fmt.Fprintln(w, "Usage: netlock ctl [--server URL] [--token TOKEN] [--json] <status|group|device|delay|lan|dns|hardening|apps|suspended|lock|schedule|pending|audit> ...")
+	fmt.Fprintln(w, "  suspended <list|add|remove|replace> [--group default] [pkg...]")
+	fmt.Fprintln(w, "  lock <minutes> [--group default] [--focus] [--no-essential] [--reason \"...\"]")
 }

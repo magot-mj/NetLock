@@ -617,11 +617,57 @@ select.field {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   padding: 6px 10px;
   border-radius: var(--radius-pill);
   background: var(--surface-hi);
-  font-family: var(--mono);
   font-size: 12px;
+}
+
+.app-item-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+
+.app-label {
+  font-family: var(--sans);
+  font-weight: 500;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app-pkg {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.app-pkg-only {
+  font-size: 12px;
+  color: var(--text);
+}
+
+.ks-countdown {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--danger-fg);
+}
+
+.ks-meta {
+  margin-top: -4px;
+}
+
+.ks-controls {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
 }
 
 .segmented {

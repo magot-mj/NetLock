@@ -99,9 +99,9 @@ All mutations use atomic `PolicyRepository.update { ... }` and converge on `Poli
 
 ### A. Persistence, Generated Schema & Compatibility (`PolicyRepository`, `GeneratedSchema.kt`, `schema_gen.go`)
 - `PolicyRepository` uses `createDeviceProtectedStorageContext()` for Direct Boot enforcement (`LOCKED_BOOT_COMPLETED`). Writes go through `writeFileFsynced()` (`FileOutputStream` + `flush()` + `fd.sync()`), snapshot the previous valid primary to `netlock_policy.json.bak` (fsynced), and atomically replace `netlock_policy.json`. Corrupt or blank primary files recover from `.bak` rather than wiping state.
-- Shared constants (`MAX_DELAY_MINUTES`, `DEFAULT_SCHEDULE_EXPIRY_DAYS`, `MAX_SCHEDULE_EXPIRY_DAYS`, `DAY_MS`, etc.), enums (`DnsMode`, `PendingStatus`), and 1:1 structs (`Hardening`, `DnsConfig`, `Schedule`, `GroupPolicy`, `HealthResponse`, `DeviceHeartbeatResponse`) are generated from [spec/schema.json](../spec/schema.json) by [server/cmd/schemagen/main.go](../server/cmd/schemagen/main.go).
-- `PendingAction` uses explicit `@SerialName` tags matching Go `PendingActionType` (`decrease_delay`, `delete_schedule`, `disable_schedule`, `loosen_schedule`, `loosen_hardening`, `loosen_dns`, `loosen_allowed_apps`, `loosen_lan`, `release_device_owner`). `ServerPendingItem` intentionally omits `action` so `ignoreUnknownKeys = true` safely ignores server-only actions such as `loosen_device_group`.
-- `PolicyRepository.migrateLegacyJson()` rewrites pre-`v1.1` keys (`startMinuteOfDay`, `privateDns`, `allowedInternetPackages`, `loosen_private_dns`, etc.) cleanly on load.
+- Shared constants (`MAX_DELAY_MINUTES`, `MAX_KILL_SWITCH_MINUTES`, `DEFAULT_SCHEDULE_EXPIRY_DAYS`, `MAX_SCHEDULE_EXPIRY_DAYS`, `DAY_MS`, etc.), enums (`DnsMode`, `PendingStatus`), and 1:1 structs (`Hardening`, `DnsConfig`, `Schedule`, `RemoteKillSwitch`, `GroupPolicy`, `HealthResponse`, `DeviceHeartbeatResponse`) are generated from [spec/schema.json](../spec/schema.json) by [server/cmd/schemagen/main.go](../server/cmd/schemagen/main.go).
+- `PendingAction` uses explicit `@SerialName` tags matching Go `PendingActionType` (`decrease_delay`, `delete_schedule`, `disable_schedule`, `loosen_schedule`, `loosen_hardening`, `loosen_dns`, `loosen_allowed_apps`, `loosen_suspended_apps`, `loosen_lan`, `release_device_owner`). `ServerPendingItem` intentionally omits `action` so `ignoreUnknownKeys = true` safely ignores server-only actions such as `loosen_device_group`.
+- Legacy `v1` JSON key migration and removed legacy pending-action scrubbers were removed in `v2.2.0`; all structs consistently use `Id` word casing (never `ID`).
 
 ### B. Pure Domain Engine (`PolicyEvaluator`, `DelayClassifier`)
 - **Monotonic & RTC-Safe Remaining Time**: `PolicyEvaluator.remainingMs()` clamps `wallRem` to `0..durationMs` (preventing cold-boot RTC resets from inflating timers) and returns `max(wallRem, monoRem)` within the same boot. Across reboots, baselines re-anchor to `clock.elapsedMs` and `clock.bootCount`.
@@ -130,7 +130,8 @@ All mutations use atomic `PolicyRepository.update { ... }` and converge on `Poli
 
 ### E. Pull-Only `/v2/device/*` Sync (`GroupSyncEngine`, `TailscaleSyncClient`, `SyncManager`)
 - **Endpoints**: `GET /health`, `POST /v2/device/heartbeat`, `GET /v2/device/policy?deviceId=...&deviceName=...&appVersion=...`.
-- **Heartbeat-First Optimization**: When a `groupSnapshot` already exists, `SyncManager` posts a heartbeat first and only pulls `/v2/device/policy` when `GroupSyncEngine.needsPolicyPull()` returns `true` (`groupId` changed, `groupRevision` changed, or `pendingQueue` is non-empty). Tracking the `(groupId, groupRevision)` pair prevents rollback bugs when switching from a high-revision group to a fresh lower-revision group.
+- **Heartbeat-First Optimization**: When a `groupSnapshot` already exists, `SyncManager` posts a heartbeat first (carrying `installedApps` from `ProtectedPackages.getInstalledAppInfos`) and only pulls `/v2/device/policy` when `GroupSyncEngine.needsPolicyPull()` returns `true` (`groupId` changed, `groupRevision` changed, or `pendingQueue` is non-empty). Tracking the `(groupId, groupRevision)` pair prevents rollback bugs when switching from a high-revision group to a fresh lower-revision group.
+- **Monotonic Remote Kill Switch Merge**: `GroupSyncEngine.applyPulledPolicy(policy, response, clock)` merges active `policy.remoteKillSwitch` using `expiresAtMs - response.serverTimeMs` so remote locks extend or tighten monotonically without shortening an existing local lock.
 - **Single 1× Delay**: Pulled group snapshots replace `groupSnapshot` directly without creating duplicate local pending items.
 
 ---
@@ -151,7 +152,7 @@ Use the unified root bash script [dev.sh](../dev.sh):
 - Release APK (`testOnly="false"`, `60m` default / `15m` min delay, R8 minified, signed via gitignored `keystore.properties`): `app/build/outputs/apk/release/app-release.apk`.
 - Debug APK (`testOnly="true"`, `1m` default/min delay — **do not install on real phones**): `app/build/outputs/apk/debug/app-debug.apk`.
 - Android JVM suites (`49` tests): `PolicyRepositoryTest` (6), `ConformanceTest` (4), `DelayClassifierTest` (17), `GroupSyncEngineTest` (3), `PolicyEvaluatorTest` (15), `DpcIdempotencyTest` (4).
-- Go test packages (`6` packages, run with `-race`): `cmd/schemagen`, `internal/api`, `internal/auth`, `internal/cli`, `internal/policy` (includes `conformance_test.go`), `internal/store`.
+- Go test packages (`7` packages with tests, run with `-race`): `cmd/netlock`, `cmd/schemagen`, `internal/api`, `internal/auth`, `internal/cli`, `internal/policy` (includes `conformance_test.go`), `internal/store`.
 
 ### Useful ADB Diagnostics
 ```sh

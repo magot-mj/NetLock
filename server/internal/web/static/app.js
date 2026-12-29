@@ -9,6 +9,8 @@ const DAY_LABELS = [
 ];
 const DAY_SHORT = { 1: "Mon", 2: "Tue", 3: "Wed", 4: "Thu", 5: "Fri", 6: "Sat", 7: "Sun" };
 const DELAY_PRESETS = [15, 60, 180, 360, 1440];
+const KS_PRESETS = [15, 30, 60, 120, 240];
+const MAX_KILL_SWITCH_MINUTES = 43200;
 const EXPIRY_PRESETS = [7, 30, 60, 90];
 const DAY_MS = 86_400_000;
 const LOCK_LABELS = [
@@ -33,6 +35,10 @@ const state = {
   serverOffsetMs: 0,
   delaySelected: 15,
   delayCustom: "",
+  ksMinutes: 60,
+  ksCustom: "",
+  ksFocus: false,
+  ksAllowEssential: true,
   dnsMode: "SYSTEM_DEFAULT",
   dnsHost: "",
   snackbarTimer: null,
@@ -182,10 +188,12 @@ function parseHHMM(raw) {
 
 function formatCountdown(ms) {
   const total = Math.max(0, Math.floor(ms / 1000));
-  const h = String(Math.floor(total / 3600)).padStart(2, "0");
-  const m = String(Math.floor((total % 3600) / 60)).padStart(2, "0");
-  const s = String(total % 60).padStart(2, "0");
-  return `${h}:${m}:${s}`;
+  const d = Math.floor(total / 86400);
+  const rem = total % 86400;
+  const h = String(Math.floor(rem / 3600)).padStart(2, "0");
+  const m = String(Math.floor((rem % 3600) / 60)).padStart(2, "0");
+  const s = String(rem % 60).padStart(2, "0");
+  return d > 0 ? `${d}d ${h}:${m}:${s}` : `${h}:${m}:${s}`;
 }
 
 function formatEffectiveTime(ms, tz) {
@@ -296,6 +304,14 @@ function syncDraftsFromGroup() {
   if (!grp) return;
   state.delaySelected = grp.policy.delayMinutes;
   state.delayCustom = "";
+  const ks = grp.policy.remoteKillSwitch;
+  if (ks && ks.expiresAtMs > nowMs()) {
+    state.ksFocus = Boolean(ks.suspendNonEssential);
+    state.ksAllowEssential = ks.allowEssentialApps !== false;
+  } else {
+    state.ksFocus = false;
+    state.ksAllowEssential = true;
+  }
   state.dnsMode = grp.policy.dns?.mode || "SYSTEM_DEFAULT";
   state.dnsHost = grp.policy.dns?.hostname || "";
 }
@@ -369,14 +385,19 @@ function stopLoops() {
 
 function updateLiveCountdowns() {
   const nodes = dashboardRoot.querySelectorAll("[data-countdown-ms]");
+  let expired = false;
   nodes.forEach((node) => {
     const target = Number(node.getAttribute("data-countdown-ms"));
     const rem = Math.max(0, target - nowMs());
     node.textContent = formatCountdown(rem);
     if (rem === 0) {
-      refreshAll(false);
+      node.removeAttribute("data-countdown-ms");
+      expired = true;
     }
   });
+  if (expired) {
+    refreshAll(false);
+  }
 }
 
 async function doLogout() {
@@ -575,15 +596,236 @@ function buildGroupsRail() {
   return el("aside", { class: "card groups-rail", "aria-label": "Groups" }, [header, list]);
 }
 
+function groupAppCatalog(grpId) {
+  const allDevices = Object.values(state.status?.devices || {});
+  const inGroup = allDevices.filter((d) => (d.groupId || "default") === grpId);
+  const source = inGroup.some((d) => Array.isArray(d.installedApps) && d.installedApps.length > 0)
+    ? inGroup
+    : allDevices;
+  const byPkg = new Map();
+  for (const dev of source) {
+    for (const app of dev.installedApps || []) {
+      const pkg = (app.packageName || "").trim();
+      if (!pkg) continue;
+      const label = (app.label || "").trim();
+      const prev = byPkg.get(pkg);
+      if (!prev || (!prev.label && label)) {
+        byPkg.set(pkg, { packageName: pkg, label });
+      }
+    }
+  }
+  const list = [...byPkg.values()].sort((a, b) =>
+    (a.label || a.packageName).toLowerCase().localeCompare((b.label || b.packageName).toLowerCase())
+  );
+  return { list, byPkg };
+}
+
+function resolveAppInput(raw, catalog) {
+  const val = (raw || "").trim();
+  if (!val) return "";
+  if (catalog.byPkg.has(val)) return val;
+  const m = /\(([^()\s]+)\)\s*$/.exec(val);
+  if (m && catalog.byPkg.has(m[1])) return m[1];
+  const lower = val.toLowerCase();
+  const byLabel = catalog.list.find((a) => a.label && a.label.toLowerCase() === lower);
+  if (byLabel) return byLabel.packageName;
+  return val;
+}
+
+function buildAppDatalist(id, catalog, excludedPkgs) {
+  const excluded = new Set(excludedPkgs || []);
+  const dl = el("datalist", { id });
+  for (const app of catalog.list) {
+    if (excluded.has(app.packageName)) continue;
+    const display = app.label ? `${app.label} (${app.packageName})` : app.packageName;
+    dl.appendChild(el("option", { value: display }));
+  }
+  return dl;
+}
+
+function buildAppRowInfo(pkg, catalog) {
+  const info = catalog.byPkg.get(pkg);
+  if (info && info.label && info.label !== pkg) {
+    return el("div", { class: "app-item-info" }, [
+      el("span", { class: "app-label", text: info.label }),
+      el("span", { class: "app-pkg", text: pkg }),
+    ]);
+  }
+  return el("div", { class: "app-item-info" }, [
+    el("span", { class: "app-pkg app-pkg-only", text: pkg }),
+  ]);
+}
+
+function buildKillSwitchCard(grp) {
+  const ks = grp.policy.remoteKillSwitch || {};
+  const active = Boolean(ks.expiresAtMs && ks.expiresAtMs > nowMs());
+  const lockedFocus = active && Boolean(ks.suspendNonEssential);
+  const lockedNoEssential = active && ks.allowEssentialApps === false;
+
+  const effectiveFocus = lockedFocus || state.ksFocus;
+  const effectiveAllowEss = lockedNoEssential ? false : state.ksAllowEssential;
+
+  const customParsed = state.ksCustom === "" ? null : Number(state.ksCustom);
+  const customValid =
+    state.ksCustom === "" || (Number.isInteger(customParsed) && customParsed >= 1 && customParsed <= MAX_KILL_SWITCH_MINUTES);
+  const targetMins = customParsed !== null ? customParsed : state.ksMinutes;
+  const targetValid = customValid && targetMins >= 1 && targetMins <= MAX_KILL_SWITCH_MINUTES;
+
+  const headerRight = active
+    ? el("div", { class: "row", style: "gap:8px" }, [
+        el("span", { class: "status-active", text: ks.suspendNonEssential ? "Focus" : "Lock" }),
+        el("span", {
+          class: "ks-countdown mono",
+          "data-countdown-ms": String(ks.expiresAtMs),
+          text: formatCountdown(ks.expiresAtMs - nowMs()),
+        }),
+      ])
+    : el("span", { class: "xs dim", text: "Off" });
+
+  const metaParts = [];
+  if (active) {
+    metaParts.push(ks.allowEssentialApps === false ? "All blocked" : "Essential allowed");
+    if (ks.suspendNonEssential) metaParts.push("Non-essential frozen");
+  }
+
+  const presetRow = el("div", { class: "preset-row" });
+  for (const mins of KS_PRESETS) {
+    const selected = state.ksCustom === "" && state.ksMinutes === mins;
+    presetRow.appendChild(
+      el("button", {
+        type: "button",
+        class: `preset-btn${selected ? " selected" : ""}`,
+        text: formatMinutes(mins),
+        onclick: () => {
+          state.ksMinutes = mins;
+          state.ksCustom = "";
+          render();
+        },
+      })
+    );
+  }
+
+  const customInput = el("input", {
+    type: "text",
+    inputmode: "numeric",
+    maxlength: "5",
+    class: "custom-input",
+    placeholder: "min",
+    value: state.ksCustom,
+    oninput: () => {
+      const digits = customInput.value.replace(/\D/g, "").slice(0, 5);
+      state.ksCustom = digits;
+      customInput.value = digits;
+      const n = Number(digits);
+      const valid = digits === "" || (Number.isInteger(n) && n >= 1 && n <= MAX_KILL_SWITCH_MINUTES);
+      customBox.className = `custom-box${digits ? (valid ? " active" : " invalid") : ""}`;
+      presetRow.querySelectorAll(".preset-btn").forEach((b) => b.classList.remove("selected"));
+      engageBtn.disabled = !valid || (digits !== "" && n < 1);
+    },
+  });
+  const customBox = el("div", {
+    class: `custom-box${state.ksCustom ? (customValid ? " active" : " invalid") : ""}`,
+  }, [customInput]);
+  presetRow.appendChild(customBox);
+
+  const controls = el("div", { class: "ks-controls" }, [
+    el("button", {
+      type: "button",
+      class: `pill${!effectiveFocus ? " selected" : ""}`,
+      disabled: lockedFocus,
+      text: "Lock",
+      onclick: () => {
+        if (lockedFocus) return;
+        state.ksFocus = false;
+        render();
+      },
+    }),
+    el("button", {
+      type: "button",
+      class: `pill${effectiveFocus ? " selected" : ""}`,
+      text: "Focus",
+      onclick: () => {
+        state.ksFocus = true;
+        render();
+      },
+    }),
+    el("button", {
+      type: "button",
+      class: `pill${effectiveAllowEss ? " selected" : ""}`,
+      disabled: lockedNoEssential,
+      text: "Essential",
+      title: "Allow essential apps during lock",
+      onclick: () => {
+        if (lockedNoEssential) return;
+        state.ksAllowEssential = !state.ksAllowEssential;
+        render();
+      },
+    }),
+  ]);
+
+  const engageBtn = el("button", {
+    type: "button",
+    class: `btn full${active ? " btn-danger-outline" : " btn-primary"}`,
+    disabled: !targetValid,
+    text: active ? "Extend / Tighten" : "Engage",
+    onclick: async () => {
+      try {
+        const res = await api("POST", `/v2/admin/groups/${encodeURIComponent(grp.id)}/kill-switch`, {
+          durationMinutes: targetMins,
+          allowEssentialApps: effectiveAllowEss,
+          suspendNonEssential: effectiveFocus,
+        });
+        handleMutationFeedback(res);
+        await refreshAll(true);
+      } catch (err) {
+        toast(err.message, true);
+      }
+    },
+  });
+
+  return el("div", { class: "card" }, [
+    el("div", { class: "row-between" }, [
+      el("span", { class: "card-title", text: "Kill Switch" }),
+      headerRight,
+    ]),
+    metaParts.length > 0 ? el("div", { class: "ks-meta xs muted", text: metaParts.join(" · ") }) : null,
+    presetRow,
+    controls,
+    engageBtn,
+  ]);
+}
+
 function buildEssentialCard(grp) {
+  const count = (grp.policy.allowedPackages || []).length;
   return el("div", { class: "card card-compact" }, [
     el("div", { class: "row-between", style: "padding:2px 0" }, [
-      el("span", { style: "font-size:13px;font-weight:500", text: "Essential" }),
+      el("div", { class: "row", style: "gap:6px" }, [
+        el("span", { style: "font-size:13px;font-weight:500", text: "Essential" }),
+        el("span", { class: "xs mono dim", text: String(count) }),
+      ]),
       el("button", {
         type: "button",
         class: "btn btn-link",
         text: "Edit",
         onclick: () => openEssentialModal(grp),
+      }),
+    ]),
+  ]);
+}
+
+function buildSuspendedCard(grp) {
+  const count = (grp.policy.suspendedPackages || []).length;
+  return el("div", { class: "card card-compact" }, [
+    el("div", { class: "row-between", style: "padding:2px 0" }, [
+      el("div", { class: "row", style: "gap:6px" }, [
+        el("span", { style: "font-size:13px;font-weight:500", text: "Frozen" }),
+        el("span", { class: "xs mono dim", text: String(count) }),
+      ]),
+      el("button", {
+        type: "button",
+        class: "btn btn-link",
+        text: "Edit",
+        onclick: () => openSuspendedModal(grp),
       }),
     ]),
   ]);
@@ -1124,7 +1366,9 @@ function renderDesktop(grp) {
   }
 
   const leftRail = el("aside", { class: "stack-md" }, [
+    buildKillSwitchCard(grp),
     buildEssentialCard(grp),
+    buildSuspendedCard(grp),
     buildLocksCard(grp),
     buildDnsCard(grp),
   ]);
@@ -1218,7 +1462,9 @@ function renderMobile(grp) {
   else if (state.tab === "queue") body = buildQueueSection(grp);
   else if (state.tab === "settings") {
     body = el("div", { class: "stack-md" }, [
+      buildKillSwitchCard(grp),
       buildEssentialCard(grp),
+      buildSuspendedCard(grp),
       buildLocksCard(grp),
       buildDnsCard(grp),
     ]);
@@ -1251,6 +1497,7 @@ function openEssentialModal(grp) {
   const renderModal = () => {
     const liveGrp = state.status?.groups?.[grp.id] || grp;
     const pkgs = liveGrp.policy.allowedPackages || [];
+    const catalog = groupAppCatalog(liveGrp.id);
     const list = el("div", { class: "modal-list" });
     if (pkgs.length === 0) {
       list.appendChild(el("div", { class: "xs dim", style: "padding:4px 0", text: "None" }));
@@ -1258,10 +1505,10 @@ function openEssentialModal(grp) {
       for (const pkg of pkgs) {
         list.appendChild(
           el("div", { class: "app-item" }, [
-            el("span", { style: "overflow:hidden;text-overflow:ellipsis", text: pkg }),
+            buildAppRowInfo(pkg, catalog),
             el("button", {
               class: "icon-btn",
-              style: "width:24px;height:24px",
+              style: "width:24px;height:24px;flex-shrink:0",
               title: `Remove ${pkg}`,
               onclick: async () => {
                 try {
@@ -1282,17 +1529,19 @@ function openEssentialModal(grp) {
       }
     }
 
+    const dlId = "netlock-essential-apps-dl";
     const pkgInput = el("input", {
       type: "text",
       class: "field field-mono grow",
-      placeholder: "com.example.app",
+      list: dlId,
+      placeholder: "App name or package",
     });
 
     const addForm = el("form", {
       class: "row",
       onsubmit: async (e) => {
         e.preventDefault();
-        const pkg = pkgInput.value.trim();
+        const pkg = resolveAppInput(pkgInput.value, catalog);
         if (!pkg) return;
         try {
           const res = await api("PUT", `/v2/admin/groups/${encodeURIComponent(liveGrp.id)}/apps`, {
@@ -1306,13 +1555,94 @@ function openEssentialModal(grp) {
           toast(err.message, true);
         }
       },
-    }, [pkgInput, el("button", { type: "submit", class: "btn btn-primary", text: "Add" })]);
+    }, [pkgInput, buildAppDatalist(dlId, catalog, pkgs), el("button", { type: "submit", class: "btn btn-primary", text: "Add" })]);
 
     openModal([
       el("div", { class: "row-between" }, [
         el("span", { class: "card-title", text: `Essential · ${pkgs.length}` }),
         el("button", { class: "icon-btn", onclick: closeModal, "aria-label": "Close" }, [ICONS.close()]),
       ]),
+      list,
+      addForm,
+      el("div", { class: "row-end" }, [
+        el("button", { class: "btn btn-primary", text: "Done", onclick: closeModal }),
+      ]),
+    ]);
+  };
+
+  renderModal();
+}
+
+function openSuspendedModal(grp) {
+  const renderModal = () => {
+    const liveGrp = state.status?.groups?.[grp.id] || grp;
+    const pkgs = liveGrp.policy.suspendedPackages || [];
+    const catalog = groupAppCatalog(liveGrp.id);
+    const list = el("div", { class: "modal-list" });
+    if (pkgs.length === 0) {
+      list.appendChild(el("div", { class: "xs dim", style: "padding:4px 0", text: "None" }));
+    } else {
+      for (const pkg of pkgs) {
+        list.appendChild(
+          el("div", { class: "app-item" }, [
+            buildAppRowInfo(pkg, catalog),
+            el("button", {
+              class: "icon-btn",
+              style: "width:24px;height:24px;flex-shrink:0",
+              title: `Unfreeze ${pkg}`,
+              onclick: async () => {
+                try {
+                  const res = await api("PUT", `/v2/admin/groups/${encodeURIComponent(liveGrp.id)}/suspended-apps`, {
+                    mode: "remove",
+                    packages: [pkg],
+                  });
+                  handleMutationFeedback(res);
+                  await refreshAll(false);
+                  renderModal();
+                } catch (err) {
+                  toast(err.message, true);
+                }
+              },
+            }, [ICONS.close()]),
+          ])
+        );
+      }
+    }
+
+    const dlId = "netlock-frozen-apps-dl";
+    const pkgInput = el("input", {
+      type: "text",
+      class: "field field-mono grow",
+      list: dlId,
+      placeholder: "App name or package",
+    });
+
+    const addForm = el("form", {
+      class: "row",
+      onsubmit: async (e) => {
+        e.preventDefault();
+        const pkg = resolveAppInput(pkgInput.value, catalog);
+        if (!pkg) return;
+        try {
+          const res = await api("PUT", `/v2/admin/groups/${encodeURIComponent(liveGrp.id)}/suspended-apps`, {
+            mode: "add",
+            packages: [pkg],
+          });
+          handleMutationFeedback(res);
+          await refreshAll(false);
+          renderModal();
+        } catch (err) {
+          toast(err.message, true);
+        }
+      },
+    }, [pkgInput, buildAppDatalist(dlId, catalog, pkgs), el("button", { type: "submit", class: "btn btn-primary", text: "Freeze" })]);
+
+    openModal([
+      el("div", { class: "row-between" }, [
+        el("span", { class: "card-title", text: `Frozen Apps · ${pkgs.length}` }),
+        el("button", { class: "icon-btn", onclick: closeModal, "aria-label": "Close" }, [ICONS.close()]),
+      ]),
+      el("div", { class: "xs dim", text: "Freezing applies immediately; unfreezing queues behind delay." }),
       list,
       addForm,
       el("div", { class: "row-end" }, [

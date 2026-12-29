@@ -321,3 +321,83 @@ func TestCLIScheduleAddDefaultsEssentialTrue(t *testing.T) {
 		t.Fatalf("expected AllowEssentialApps to default to true when --essential is omitted")
 	}
 }
+
+func TestCLISuspendedAppsAndRemoteLock(t *testing.T) {
+	ts := startTestHTTPServer(t)
+
+	// Invalid lock durations return usage error (exit 2).
+	if code, _, _ := execCLI(t, ts.URL, "lock", "0"); code != 2 {
+		t.Fatalf("lock 0 code = %d, want 2", code)
+	}
+	if code, _, _ := execCLI(t, ts.URL, "lock", "43201"); code != 2 {
+		t.Fatalf("lock 43201 code = %d, want 2", code)
+	}
+
+	// suspended list starts empty.
+	code, out, errOut := execCLI(t, ts.URL, "suspended", "list")
+	if code != 0 || !strings.Contains(out, "(none)") {
+		t.Fatalf("suspended list empty code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// Adding a frozen app applies immediately.
+	code, out, errOut = execCLI(t, ts.URL, "suspended", "add", "com.foo.bar")
+	if code != 0 || !strings.Contains(out, "applied") {
+		t.Fatalf("suspended add code=%d out=%q err=%q", code, out, errOut)
+	}
+	code, out, errOut = execCLI(t, ts.URL, "suspended", "list")
+	if code != 0 || !strings.Contains(out, "com.foo.bar") {
+		t.Fatalf("suspended list code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// Removing a frozen app queues behind the group delay.
+	code, out, errOut = execCLI(t, ts.URL, "suspended", "remove", "com.foo.bar")
+	if code != 0 || !strings.Contains(out, "queued") {
+		t.Fatalf("suspended remove code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// Replace adds com.a.b immediately and queues removal of com.foo.bar.
+	code, out, errOut = execCLI(t, ts.URL, "suspended", "replace", "com.a.b")
+	if code != 0 {
+		t.Fatalf("suspended replace code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// Engage 30m remote Lock.
+	code, out, errOut = execCLI(t, ts.URL, "lock", "30")
+	if code != 0 || !strings.Contains(out, "applied") {
+		t.Fatalf("lock 30 code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	// Tighten with 15m --focus: switches to Focus without shortening expiry.
+	_, rawBefore, _ := execCLI(t, ts.URL, "--json", "group", "show", "default")
+	var before model.Group
+	if err := json.Unmarshal([]byte(rawBefore), &before); err != nil {
+		t.Fatalf("unmarshal before: %v", err)
+	}
+	code, out, errOut = execCLI(t, ts.URL, "lock", "15", "--focus")
+	if code != 0 || !strings.Contains(out, "applied") {
+		t.Fatalf("lock 15 --focus code=%d out=%q err=%q", code, out, errOut)
+	}
+	_, rawMid, _ := execCLI(t, ts.URL, "--json", "group", "show", "default")
+	var mid model.Group
+	if err := json.Unmarshal([]byte(rawMid), &mid); err != nil {
+		t.Fatalf("unmarshal mid: %v", err)
+	}
+	if !mid.Policy.RemoteKillSwitch.SuspendNonEssential || mid.Policy.RemoteKillSwitch.ExpiresAtMs < before.Policy.RemoteKillSwitch.ExpiresAtMs {
+		t.Fatalf("expected Focus tighten without shortening expiry: before=%+v mid=%+v", before.Policy.RemoteKillSwitch, mid.Policy.RemoteKillSwitch)
+	}
+
+	// Extend to 60m with --no-essential and custom reason.
+	code, out, errOut = execCLI(t, ts.URL, "lock", "60", "--no-essential", "--reason", "deep work")
+	if code != 0 || !strings.Contains(out, "applied") {
+		t.Fatalf("lock 60 --no-essential code=%d out=%q err=%q", code, out, errOut)
+	}
+
+	code, statusOut, errOut := execCLI(t, ts.URL, "status")
+	if code != 0 || !strings.Contains(statusOut, "frozen=") || !strings.Contains(statusOut, "focus=") || !strings.Contains(statusOut, "no-essential") {
+		t.Fatalf("status missing frozen/focus info: code=%d out=%q err=%q", code, statusOut, errOut)
+	}
+	code, showOut, errOut := execCLI(t, ts.URL, "group", "show", "default")
+	if code != 0 || !strings.Contains(showOut, "Frozen Apps (") || !strings.Contains(showOut, "Kill Switch: Focus") || !strings.Contains(showOut, "allowEssential=false") || !strings.Contains(showOut, "deep work") {
+		t.Fatalf("group show missing frozen/lock info: code=%d out=%q err=%q", code, showOut, errOut)
+	}
+}

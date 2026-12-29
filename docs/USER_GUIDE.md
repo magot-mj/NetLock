@@ -122,10 +122,10 @@ Upgrades preserve your Device Owner status, local schedules, active timers, grou
 
 ---
 
-## 4. Group Sync Setup (Tailscale + Fedora Go `v2.1.0` Server)
+## 4. Group Sync Setup (Tailscale + Fedora Go `v2.2.0` Server)
 
 ### Running the Go Server on Fedora
-1. Build `~/.local/bin/netlock` (`v2.1.0`) from the repo:
+1. Build `~/.local/bin/netlock` (`v2.2.0`) from the repo:
    ```sh
    cd ~/projects/android-projects/netlock
    ./dev.sh build
@@ -133,7 +133,7 @@ Upgrades preserve your Device Owner status, local schedules, active timers, grou
 2. Update `~/.config/systemd/user/netlock-sync.service` bound to localhost (trusted SSH CLI) and your Fedora Tailscale IPv4 (`100.106.217.111`):
    ```ini
    [Unit]
-   Description=NetLock Go Server (v2.1.0)
+   Description=NetLock Go Server (v2.2.0)
    After=network-online.target tailscaled.service
 
    [Service]
@@ -158,22 +158,33 @@ Upgrades preserve your Device Owner status, local schedules, active timers, grou
    ```
 5. *(Optional)* Add `"trustedAdminNodes": ["idea-s3"]` to `~/.local/share/netlock/config.json` and restart `netlock-sync.service` for passwordless remote admin access from your laptop via Tailscale `whois`.
 
-### Managing Groups & Devices from Fedora
+### Managing Groups, Frozen Apps & Remote Locks from Fedora
 ```sh
 netlock ctl status
 netlock ctl device list
 netlock ctl group create phones --name Phones --clone-from default
 netlock ctl device assign mgt-s23 phones
 netlock ctl schedule add --group phones --id bed --name Bedtime --days weekdays --start 22:30 --end 06:30 --internet=true --essential=true
+netlock ctl suspended add --group phones com.instagram.android
+netlock ctl suspended list --group phones
+netlock ctl suspended remove --group phones com.instagram.android   # queued behind delay
+netlock ctl lock 60 --group phones                                 # remote Lock (allow essential)
+netlock ctl lock 90 --group phones --focus --no-essential          # extend + Focus + block essential
 netlock ctl lan set on --group phones
 netlock ctl delay set 90 --group phones
 netlock ctl pending list --group phones
 netlock ctl audit --tail 10
 ```
 
+You can also manage all of the above in NetLock's **Web Dashboard** (`http://127.0.0.1:8765/` or embedded inside **Hub** at `https://hub.mgt.home`):
+- **Kill Switch card:** Shows live countdown when active, duration presets (`15m`, `30m`, `1h`, `2h`, `4h` or custom up to `43200m`), `Lock` / `Focus` mode pills, and `Essential` toggle (one-way locked off once tightened).
+- **Frozen Apps & Essential modals:** Display friendly app names with autocomplete pulled from each device's reported installed app catalog. Freezing applies immediately; unfreezing queues behind the group delay.
+- **Hub Automations:** NetLock exposes tighten-only actions (`lock`, `focus`, `suspend`, `restrict`) scoped to `all.*` or `<groupId>.*` so Hub scenes and schedules can tighten protection without ever loosening rules.
+
 ### How Sync Behaves on Phones
 - Runs automatically on app resume and every 15 minutes via `SyncWorker`.
-- Sends a lightweight `POST /v2/device/heartbeat` first and only pulls `GET /v2/device/policy` when `(groupId, groupRevision)` changes or the group has pending queue items.
+- Sends a lightweight `POST /v2/device/heartbeat` first (including the device's launchable `installedApps` catalog for autocomplete) and only pulls `GET /v2/device/policy` when `(groupId, groupRevision)` changes or the group has pending queue items.
+- **Remote Kill Switch Merging:** Active group `remoteKillSwitch` timers merge monotonically onto the phone's local Kill Switch using `expiresAtMs - serverTimeMs` so extending or tightening works seamlessly even across minor clock skew.
 - **During a Kill Switch or Whole-Internet Blackout**: pauses cleanly and resumes automatically once the blackout ends.
 - **Single-Delay Trust**: group loosenings wait out their delay once on the Fedora server; matured group snapshots apply directly on pull.
 

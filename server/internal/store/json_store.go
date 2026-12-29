@@ -170,6 +170,9 @@ func normalizeState(st *model.ServerState, defaultTimezone string) {
 		if g.Policy.AllowedPackages == nil {
 			g.Policy.AllowedPackages = []string{}
 		}
+		if g.Policy.SuspendedPackages == nil {
+			g.Policy.SuspendedPackages = []string{}
+		}
 		if g.PendingQueue == nil {
 			g.PendingQueue = []model.PendingChange{}
 		}
