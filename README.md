@@ -1,6 +1,6 @@
 # NetLock — Android Device Owner Productivity & Internet Lock (Andoff Replacement)
 
-NetLock is a from-scratch Kotlin + Jetpack Compose Android app (`v2.2.0`, `versionCode = 3`) built for **Device Owner (Android Enterprise DPC)** enforcement on **Samsung One UI** (Android 10+ / One UI 2+), paired with a zero-dependency **Go `v2.2.0` Server-Authoritative Group Master** over Tailscale (standalone web dashboard + embedded Hub `esmodule` + tighten-only Hub Class A facade).
+NetLock is a from-scratch Kotlin + Jetpack Compose Android app (`v2.2.0`, `versionCode = 3`) built for **Device Owner (Android Enterprise DPC)** enforcement on **Samsung One UI** (Android 14+ / `minSdk = 34`), paired with a zero-dependency **Go `v2.2.0` Server-Authoritative Group Master** over Tailscale (standalone web dashboard + embedded Hub `esmodule` + tighten-only Hub Class A facade).
 
 ## Documentation
 
@@ -17,8 +17,8 @@ NetLock follows the Andoff / Pluckeye golden rule:
 - **Strict Serial FIFO Pending Queue** — only `#1` (`ACTIVE`) counts down; items `#2+` stay `QUEUED (paused)` until the item ahead completes or is cancelled, blocking bulk parallel loosening.
 - **Active-Schedule Lock-In** — disabling, deleting, or loosening an active bounded schedule waits until `max(normalDelayEnd, currentActiveWindowEnd)` even when `delayMinutes == 0` (continuous 24/7 schedules remain editable).
 - **Safety Caps & Expiry** — Kill Switch max **30 days (`43,200 min`)**, delay max **24 hours (`1,440 min`)**, and finite schedule expiry in **`1..90` days (default `30` days)** with one-click reactivation.
-- **One-Tap Whole-Internet Kill Switch (Local + Remote Group)** — engages an **Always-On Blackhole VPN** (`BlackholeVpnService`) that sinks all IPv4 (`0.0.0.0/0`) and IPv6 (`::/0`) traffic on RFC 2544/3849 TUN addresses, forces Private DNS Off when no essential apps bypass, defaults `Allow essential` **on** (one-way tighten `true → false`), and offers opt-in `Suspend others` (**Focus** mode). In `v2.2.0`, admins can also engage/extend a **group-scoped Remote Kill Switch** from the Web Dashboard, CLI (`netlock ctl lock`), or Hub automations — merged monotonically onto devices on sync.
-- **Persistent Frozen Apps (`SuspendedPackages`)** — OS-level `setPackagesSuspended` app freeze lists on group policy: freezing applies immediately; unfreezing queues behind `effectiveDelayMinutes`. Enriched with friendly app labels and autocomplete from the `installedApps` catalog reported on Android heartbeats.
+- **One-Tap Whole-Internet Kill Switch & Freeze (Local + Remote Group)** — engages an **Always-On Blackhole VPN** (`BlackholeVpnService`) that sinks all IPv4 (`0.0.0.0/0`) and IPv6 (`::/0`) traffic on RFC 2544/3849 TUN addresses, forces Private DNS Off when no essential apps bypass, defaults `Allow essential` **on** (one-way tighten `true → false`), and offers opt-in `Suspend` (**Focus** mode) or `Internet` off + `Suspend` on (**Freeze** mode — keeps normal internet and Tailscale live sync active while suspending apps). In `v2.2.0`, admins can also engage/extend a **group-scoped Remote Kill Switch** (`Lock`, `Focus`, `Blackout`, or `Freeze`) from the Web Dashboard, CLI (`netlock ctl lock`), or Hub automations — merged monotonically onto devices on sync.
+- **Lock-Time Group App Overrides (`restrictedPackages` & `suspendedPackages`)** — Each device owns its own `Essential` and `Suspend` mode/list (`CUSTOM`, `NON_ESSENTIAL`, `ALL`). The server layers additive lock-time overrides on top: `restrictedPackages` subtracts from `local.allowedPackages` during `Internet` locks, and `suspendedPackages` adds extra apps to suspend only while a `Suspend`/`Focus` window is active (additions apply immediately; removals queue behind `effectiveDelayMinutes`). Enriched with friendly app labels and autocomplete from the `installedApps` catalog reported on Android heartbeats.
 - **Opt-In LAN Bypass (API 33+)** — `allowLan` (default `false`) excludes RFC 1918, link-local, multicast, broadcast, and ULA subnets via `excludeRoute()` so local tools keep working during internet locks.
 - **Monotonic Tamper-Resistant Timers** — remaining time uses `max(wallRemaining, monotonicElapsedRemaining)` anchored by `BOOT_COUNT` and clamped to `0..durationMs` so neither clock jumps nor cold-boot RTC resets cheat or inflate timers.
 
@@ -30,11 +30,11 @@ On every evaluation, the phone computes `effective(group, local)`:
 - `delayMinutes`: `max(local, group)`
 - `schedules`: union (local evaluated in device TZ, group in `group.timezone`)
 - `remoteKillSwitch`: merged monotonically with local Kill Switch (stricter expiry/flags win)
-- `suspendedPackages`: union of group frozen apps + active schedule blocklists
+- `suspendedPackages`: lock-time extra apps added to active `Suspend`/`Focus` windows (group schedules with `Suspend` honor each device's local `SuspendMode`)
 - `hardening`: bitwise OR per flag
 - `dns`: stricter mode (`OFF < SYSTEM_DEFAULT < LOCKED_HOST`)
 - `allowLan`: `local || group` (local `false → true` still waits out `effectiveDelayMinutes`)
-- `allowedPackages`: `local + group` (local additions wait out `effectiveDelayMinutes`; active rules with `allowEssentialApps = false` still force `emptySet()`)
+- `allowedPackages`: device-local `Essential` list minus server `restrictedPackages` during `Internet` locks (`allowEssentialApps` is internet-only; `NON_ESSENTIAL` suspension always exempts local `Essential` apps)
 
 Group changes use a **single 1× delay** on the Fedora server (phones track `(groupId, groupRevision)` and apply matured snapshots directly on pull without creating duplicate local pending items).
 
@@ -60,16 +60,18 @@ Then on each phone, open **NetLock → Settings → Tailscale Sync**, enter `htt
 
 ```sh
 ./dev.sh gen                    # Regenerate Go/Kotlin types from spec/schema.json
-./dev.sh test                   # schemagen --check + Go vet/race tests + Android unit tests
+./dev.sh test                   # schemagen --check + Go vet/race tests + JS module check + Android unit tests
 ./dev.sh build                  # Build ~/.local/bin/netlock + signed app-release.apk
 ./dev.sh deploy-server          # Build server, restart systemd unit, curl /health
 ./dev.sh deploy-phone [serial]  # adb [-s serial] install -r app-release.apk
+./dev.sh backup                 # Snapshot ~/.local/share/netlock to /mnt/data/backup/netlock/ (archive older to /mnt/data/archive/)
+./dev.sh install-hooks          # Symlink scripts/pre-push to .git/hooks/pre-push
 ./dev.sh status                 # systemctl status + netlock ctl status
 ```
 
 ## Building the APK
 
-This project targets **Java 17**, **compileSdk 35**, **minSdk 29 (Android 10)**.
+This project targets **Java 17**, **compileSdk 35**, **minSdk 34 (Android 14)**.
 
 For real phones, build and install the signed **release** APK (`testOnly="false"`, production `60m` / `15m` delays):
 

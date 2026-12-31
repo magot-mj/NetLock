@@ -148,7 +148,7 @@ class GroupSyncEngineTest {
                   "blockFactoryReset": false
                 },
                 "dns": { "mode": "LOCKED_HOST", "hostname": "dns.quad9.net" },
-                "allowedPackages": ["com.google.android.apps.maps"],
+                "restrictedPackages": ["com.google.android.apps.maps"],
                 "allowLan": true
               },
               "pendingQueue": [
@@ -308,5 +308,56 @@ class GroupSyncEngineTest {
         )
         val encoded = json.encodeToString(DeviceHeartbeatRequest.serializer(), req)
         assertTrue(encoded.contains(""""installedApps":[{"packageName":"com.google.android.youtube","label":"YouTube"},{"packageName":"com.example.notes","label":"Notes"}]"""))
+    }
+
+    @Test
+    fun `remote freeze merges without blocking internet and chains cleanly to blackout in one pull`() {
+        val serverNow = 1_700_000_000_000L
+        val clock = ClockSnapshot(serverNow, 50_000L, 1, ZoneOffset.UTC)
+        val respFreeze = DevicePolicyResponse(
+            serverTimeMs = serverNow,
+            groupId = "default",
+            groupName = "Default",
+            groupRevision = 1L,
+            policy = GroupPolicy(
+                remoteKillSwitch = RemoteKillSwitch(
+                    id = "ks-frz",
+                    issuedAtMs = serverNow,
+                    expiresAtMs = serverNow + 60 * 60_000L,
+                    blockAllInternet = false,
+                    allowEssentialApps = true,
+                    suspendNonEssential = true,
+                    reason = "Freeze"
+                )
+            )
+        )
+
+        val frozen = GroupSyncEngine.applyPulledPolicy(NetLockPolicy(), respFreeze, clock)
+        val ks1 = frozen.updatedPolicy.killSwitch!!
+        assertFalse(ks1.blockAllInternet)
+        assertTrue(ks1.allowEssentialApps)
+        assertTrue(ks1.suspendNonEssential)
+
+        // Shorter remote Blackout upgrades blockAllInternet, allowEssentialApps, and suspendNonEssential in one pull without shortening.
+        val respBlackout = respFreeze.copy(
+            groupRevision = 2L,
+            policy = GroupPolicy(
+                remoteKillSwitch = RemoteKillSwitch(
+                    id = "ks-frz",
+                    issuedAtMs = serverNow,
+                    expiresAtMs = serverNow + 20 * 60_000L,
+                    blockAllInternet = true,
+                    allowEssentialApps = false,
+                    suspendNonEssential = true,
+                    reason = "Blackout"
+                )
+            )
+        )
+        val blackedOut = GroupSyncEngine.applyPulledPolicy(frozen.updatedPolicy, respBlackout, clock)
+        val ks2 = blackedOut.updatedPolicy.killSwitch!!
+        assertEquals(ks1.endsAtEpochMs, ks2.endsAtEpochMs)
+        assertTrue(ks2.blockAllInternet)
+        assertFalse(ks2.allowEssentialApps)
+        assertTrue(ks2.suspendNonEssential)
     }
 }

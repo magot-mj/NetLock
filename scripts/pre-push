@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(git rev-parse --show-toplevel)"
+cd "$ROOT_DIR"
+
+# Secret & signing-file guard (tracked files only, excluding this hook)
+BAD_FILES="$(git ls-files | grep -E '(\.jks$|\.keystore$|keystore\.properties$)' || true)"
+if [[ -n "$BAD_FILES" ]]; then
+    echo "pre-push: blocked tracked signing/secret file(s):" >&2
+    echo "$BAD_FILES" >&2
+    exit 1
+fi
+
+KEY_PREFIX="tskey"
+KEY_PREFIX="${KEY_PREFIX}-auth-[A-Za-z0-9]{12,}"
+PEM_PATTERN="-----BEGIN ([A-Z0-9 ]+ )?PRIVATE KEY-----"
+SECRET_HITS="$(git grep -nE "${KEY_PREFIX}|${PEM_PATTERN}" -- ':!scripts/pre-push' 2>/dev/null || true)"
+if [[ -n "$SECRET_HITS" ]]; then
+    echo "pre-push: blocked potential secret match in tracked files:" >&2
+    echo "$SECRET_HITS" >&2
+    exit 1
+fi
+
+"$ROOT_DIR/dev.sh" test

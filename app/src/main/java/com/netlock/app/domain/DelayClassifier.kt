@@ -37,7 +37,8 @@ object DelayClassifier {
         clock: ClockSnapshot,
         reason: String = "Kill Switch",
         allowEssentialApps: Boolean = true,
-        suspendNonEssential: Boolean = false
+        suspendNonEssential: Boolean = false,
+        blockAllInternet: Boolean = true
     ): MutationOutcome {
         if (durationMs < MIN_KILL_SWITCH_MS) {
             return MutationOutcome.Rejected("Kill switch duration must be at least 1 minute.")
@@ -45,6 +46,9 @@ object DelayClassifier {
 
         val existing = policy.killSwitch
         if (existing == null) {
+            if (!blockAllInternet && !suspendNonEssential) {
+                return MutationOutcome.Rejected("Choose internet blocking or app suspension.")
+            }
             if (durationMs > MAX_KILL_SWITCH_MS) {
                 return MutationOutcome.Rejected("Kill switch duration cannot exceed 30 days.")
             }
@@ -55,7 +59,8 @@ object DelayClassifier {
                 startedAtElapsedMs = clock.elapsedMs,
                 bootCount = clock.bootCount,
                 reason = reason,
-                allowEssentialApps = allowEssentialApps,
+                blockAllInternet = blockAllInternet,
+                allowEssentialApps = if (blockAllInternet) allowEssentialApps else true,
                 suspendNonEssential = suspendNonEssential
             )
             return MutationOutcome.AppliedImmediately(
@@ -72,11 +77,10 @@ object DelayClassifier {
             clock = clock
         )
 
-        // One-way tightening while active: essential true -> false, suspend false -> true.
-        val nextAllowEssential = existing.allowEssentialApps && allowEssentialApps
-        val nextSuspendNonEssential = existing.suspendNonEssential || suspendNonEssential
-
         if (!isExtension) {
+            if (!blockAllInternet && !suspendNonEssential) {
+                return MutationOutcome.Rejected("Choose internet blocking or app suspension.")
+            }
             if (durationMs <= currentRemaining) {
                 return MutationOutcome.Rejected(
                     "Kill Switch is already active. You can extend it, not shorten it."
@@ -85,10 +89,18 @@ object DelayClassifier {
             if (durationMs > MAX_KILL_SWITCH_MS) {
                 return MutationOutcome.Rejected("Kill switch total duration cannot exceed 30 days.")
             }
+            // One-way tightening while active: internet false -> true, essential blocked sticks, suspend false -> true.
+            val curBlocksEss = existing.blockAllInternet && !existing.allowEssentialApps
+            val reqBlocksEss = blockAllInternet && !allowEssentialApps
+            val nextBlockInternet = existing.blockAllInternet || blockAllInternet
+            val nextAllowEssential = !(curBlocksEss || reqBlocksEss)
+            val nextSuspendNonEssential = existing.suspendNonEssential || suspendNonEssential
+
             val added = durationMs - currentRemaining
             val updated = existing.copy(
                 endsAtEpochMs = maxOf(existing.endsAtEpochMs, clock.epochMs + currentRemaining) + added,
                 durationMs = existing.durationMs + added,
+                blockAllInternet = nextBlockInternet,
                 allowEssentialApps = nextAllowEssential,
                 suspendNonEssential = nextSuspendNonEssential
             )
@@ -104,8 +116,9 @@ object DelayClassifier {
         val extended = existing.copy(
             endsAtEpochMs = maxOf(existing.endsAtEpochMs, clock.epochMs + currentRemaining) + durationMs,
             durationMs = existing.durationMs + durationMs,
-            allowEssentialApps = nextAllowEssential,
-            suspendNonEssential = nextSuspendNonEssential
+            blockAllInternet = existing.blockAllInternet,
+            allowEssentialApps = existing.allowEssentialApps,
+            suspendNonEssential = existing.suspendNonEssential
         )
         return MutationOutcome.AppliedImmediately(
             policy = policy.copy(killSwitch = extended),
@@ -113,9 +126,24 @@ object DelayClassifier {
         )
     }
 
+    fun tightenKillSwitchBlockInternet(policy: NetLockPolicy): MutationOutcome {
+        val existing = policy.killSwitch
+            ?: return MutationOutcome.Rejected("Kill Switch is not active.")
+        if (existing.blockAllInternet) {
+            return MutationOutcome.AppliedImmediately(policy, "Internet is already blocked.")
+        }
+        return MutationOutcome.AppliedImmediately(
+            policy = policy.copy(killSwitch = existing.copy(blockAllInternet = true)),
+            message = "Internet blocked for the rest of this lock."
+        )
+    }
+
     fun tightenKillSwitchDisableEssentialApps(policy: NetLockPolicy): MutationOutcome {
         val existing = policy.killSwitch
             ?: return MutationOutcome.Rejected("Kill Switch is not active.")
+        if (!existing.blockAllInternet) {
+            return MutationOutcome.Rejected("Internet is not blocked for this lock.")
+        }
         if (!existing.allowEssentialApps) {
             return MutationOutcome.AppliedImmediately(policy, "Essential apps are already blocked.")
         }
@@ -703,7 +731,7 @@ object DelayClassifier {
         if (!old.enabled) return true
         if (!updated.enabled) return false
         if (old.blockAllInternet && !updated.blockAllInternet) return false
-        if ((old.blockAllInternet || old.suspendNonEssential) && !old.allowEssentialApps && updated.allowEssentialApps) return false
+        if (old.blockAllInternet && !old.allowEssentialApps && updated.allowEssentialApps) return false
         if (old.suspendNonEssential && !updated.suspendNonEssential) return false
         if (!updated.blockedPackages.containsAll(old.blockedPackages)) return false
         if (old.expiresAtMs == 0L && updated.expiresAtMs > 0L) return false

@@ -16,6 +16,22 @@ const (
 	minutesPerWeek = 7 * minutesPerDay
 )
 
+func KillSwitchMode(ks model.RemoteKillSwitch, nowMs int64) string {
+	if ks.ExpiresAtMs <= nowMs {
+		return ""
+	}
+	if !ks.BlockAllInternet {
+		return "freeze"
+	}
+	if ks.SuspendNonEssential && !ks.AllowEssentialApps {
+		return "blackout"
+	}
+	if ks.SuspendNonEssential {
+		return "focus"
+	}
+	return "lock"
+}
+
 type Outcome struct {
 	Status  string               // "applied", "queued", "cancelled", "unchanged"
 	Message string               // Human-readable summary
@@ -59,7 +75,7 @@ func IsScheduleSuperset(old, updated model.Schedule) bool {
 	if old.BlockAllInternet && !updated.BlockAllInternet {
 		return false
 	}
-	if (old.BlockAllInternet || old.SuspendNonEssential) && !old.AllowEssentialApps && updated.AllowEssentialApps {
+	if old.BlockAllInternet && !old.AllowEssentialApps && updated.AllowEssentialApps {
 		return false
 	}
 	if old.SuspendNonEssential && !updated.SuspendNonEssential {
@@ -139,7 +155,7 @@ func IsGroupPolicyStricterOrEqual(target, current model.GroupPolicy) bool {
 	if !current.AllowLan && target.AllowLan {
 		return false
 	}
-	if !isStringSuperset(current.AllowedPackages, target.AllowedPackages) {
+	if !isStringSuperset(target.RestrictedPackages, current.RestrictedPackages) {
 		return false
 	}
 	if !isStringSuperset(target.SuspendedPackages, current.SuspendedPackages) {
@@ -149,7 +165,10 @@ func IsGroupPolicyStricterOrEqual(target, current model.GroupPolicy) bool {
 		if target.RemoteKillSwitch.ExpiresAtMs < current.RemoteKillSwitch.ExpiresAtMs {
 			return false
 		}
-		if !current.RemoteKillSwitch.AllowEssentialApps && target.RemoteKillSwitch.AllowEssentialApps {
+		if current.RemoteKillSwitch.BlockAllInternet && !target.RemoteKillSwitch.BlockAllInternet {
+			return false
+		}
+		if current.RemoteKillSwitch.BlockAllInternet && !current.RemoteKillSwitch.AllowEssentialApps && target.RemoteKillSwitch.AllowEssentialApps {
 			return false
 		}
 		if current.RemoteKillSwitch.SuspendNonEssential && !target.RemoteKillSwitch.SuspendNonEssential {
@@ -596,8 +615,8 @@ func RequestDnsChange(state *model.ServerState, group *model.Group, raw model.Dn
 	return enqueueOrUpdate(group, actor, "dns_set", "dns", summary, action, nowMs), nil
 }
 
-func RequestAllowedAppsChange(state *model.ServerState, group *model.Group, mode string, rawPkgs []string, actor string, nowMs int64) (Outcome, error) {
-	current := normalizePackages(group.Policy.AllowedPackages)
+func RequestRestrictedAppsChange(state *model.ServerState, group *model.Group, mode string, rawPkgs []string, actor string, nowMs int64) (Outcome, error) {
+	current := normalizePackages(group.Policy.RestrictedPackages)
 	input := normalizePackages(rawPkgs)
 	var target []string
 
@@ -622,45 +641,36 @@ func RequestAllowedAppsChange(state *model.ServerState, group *model.Group, mode
 	}
 
 	if slicesEqual(current, target) {
-		return Outcome{Status: "unchanged", Message: "Allowed apps unchanged"}, nil
+		return Outcome{Status: "unchanged", Message: "Restricted apps unchanged"}, nil
 	}
 
-	// Any removals tighten immediately; only additions wait behind delay.
-	if isStringSuperset(current, target) || group.Policy.DelayMinutes == 0 {
-		group.Policy.AllowedPackages = target
-		msg := fmt.Sprintf("Updated allowed apps (%d total)", len(target))
-		return applyImmediate(state, group, actor, "apps_set", "allowed_apps", msg, nowMs), nil
+	// Any additions tighten immediately; only removals wait behind delay.
+	if isStringSuperset(target, current) || group.Policy.DelayMinutes == 0 {
+		group.Policy.RestrictedPackages = target
+		msg := fmt.Sprintf("Updated restricted apps (%d total)", len(target))
+		return applyImmediate(state, group, actor, "restricted_apps_set", "restricted_apps", msg, nowMs), nil
 	}
 
-	// Apply any removals now before queueing the additions.
-	targetSet := make(map[string]bool, len(target))
-	for _, p := range target {
-		targetSet[p] = true
-	}
-	tightenedNow := make([]string, 0, len(current))
-	for _, p := range current {
-		if targetSet[p] {
-			tightenedNow = append(tightenedNow, p)
-		}
-	}
+	// Apply any additions now before queueing the removals.
+	tightenedNow := normalizePackages(append(cloneList(current), target...))
 	var immediateEvents []model.AuditEvent
 	if !slicesEqual(current, tightenedNow) {
-		group.Policy.AllowedPackages = tightenedNow
+		group.Policy.RestrictedPackages = tightenedNow
 		group.Revision++
 		state.Revision++
 		immediateEvents = append(immediateEvents, model.AuditEvent{
 			TimestampMs: nowMs,
 			Actor:       actor,
 			GroupId:     group.Id,
-			Action:      "apps_set",
+			Action:      "restricted_apps_set",
 			Outcome:     "applied",
-			Detail:      fmt.Sprintf("Removed disallowed app(s) immediately (%d remaining)", len(tightenedNow)),
+			Detail:      fmt.Sprintf("Restricted added app(s) immediately (%d total)", len(tightenedNow)),
 		})
 	}
 
-	summary := "Essential"
-	action := model.PendingAction{Type: model.ActionLoosenAllowedApps, UpdatedPackages: target}
-	out := enqueueOrUpdate(group, actor, "apps_set", "allowed_apps", summary, action, nowMs)
+	summary := "Restricted"
+	action := model.PendingAction{Type: model.ActionLoosenRestrictedApps, UpdatedPackages: target}
+	out := enqueueOrUpdate(group, actor, "restricted_apps_set", "restricted_apps", summary, action, nowMs)
 	out.Events = append(immediateEvents, out.Events...)
 	return out, nil
 }
@@ -691,13 +701,13 @@ func RequestSuspendedAppsChange(state *model.ServerState, group *model.Group, mo
 	}
 
 	if slicesEqual(current, target) {
-		return Outcome{Status: "unchanged", Message: "Frozen apps unchanged"}, nil
+		return Outcome{Status: "unchanged", Message: "Suspended apps unchanged"}, nil
 	}
 
 	// Any additions tighten immediately; only removals wait behind delay.
 	if isStringSuperset(target, current) || group.Policy.DelayMinutes == 0 {
 		group.Policy.SuspendedPackages = target
-		msg := fmt.Sprintf("Updated frozen apps (%d total)", len(target))
+		msg := fmt.Sprintf("Updated suspended apps (%d total)", len(target))
 		return applyImmediate(state, group, actor, "suspended_apps_set", "suspended_apps", msg, nowMs), nil
 	}
 
@@ -714,11 +724,11 @@ func RequestSuspendedAppsChange(state *model.ServerState, group *model.Group, mo
 			GroupId:     group.Id,
 			Action:      "suspended_apps_set",
 			Outcome:     "applied",
-			Detail:      fmt.Sprintf("Froze added app(s) immediately (%d total)", len(tightenedNow)),
+			Detail:      fmt.Sprintf("Suspended added app(s) immediately (%d total)", len(tightenedNow)),
 		})
 	}
 
-	summary := "Frozen apps"
+	summary := "Suspend"
 	action := model.PendingAction{Type: model.ActionLoosenSuspendedApps, UpdatedPackages: target}
 	out := enqueueOrUpdate(group, actor, "suspended_apps_set", "suspended_apps", summary, action, nowMs)
 	out.Events = append(immediateEvents, out.Events...)
@@ -735,6 +745,7 @@ func RequestGroupKillSwitch(
 	state *model.ServerState,
 	group *model.Group,
 	durationMin int,
+	blockAllInternet bool,
 	allowEssential bool,
 	suspendNonEssential bool,
 	reason string,
@@ -743,6 +754,12 @@ func RequestGroupKillSwitch(
 ) (Outcome, error) {
 	if durationMin < 1 || durationMin > model.MaxKillSwitchMinutes {
 		return Outcome{}, fmt.Errorf("durationMinutes must be in 1..%d", model.MaxKillSwitchMinutes)
+	}
+	if !blockAllInternet && !suspendNonEssential {
+		return Outcome{}, errors.New("kill switch must block internet or suspend apps")
+	}
+	if !blockAllInternet {
+		allowEssential = true
 	}
 	trimmedReason := strings.TrimSpace(reason)
 	if trimmedReason == "" {
@@ -756,12 +773,19 @@ func RequestGroupKillSwitch(
 		if targetExpires > nextExpires {
 			nextExpires = targetExpires
 		}
-		nextAllowEss := cur.AllowEssentialApps && allowEssential
+		curBlocksEss := cur.BlockAllInternet && !cur.AllowEssentialApps
+		reqBlocksEss := blockAllInternet && !allowEssential
+		nextBlockNet := cur.BlockAllInternet || blockAllInternet
+		nextAllowEss := !(curBlocksEss || reqBlocksEss)
 		nextSuspend := cur.SuspendNonEssential || suspendNonEssential
-		if nextExpires == cur.ExpiresAtMs && nextAllowEss == cur.AllowEssentialApps && nextSuspend == cur.SuspendNonEssential {
+		if nextExpires == cur.ExpiresAtMs &&
+			nextBlockNet == cur.BlockAllInternet &&
+			nextAllowEss == cur.AllowEssentialApps &&
+			nextSuspend == cur.SuspendNonEssential {
 			return Outcome{Status: "unchanged", Message: "Kill switch already active with equal or stricter settings"}, nil
 		}
 		cur.ExpiresAtMs = nextExpires
+		cur.BlockAllInternet = nextBlockNet
 		cur.AllowEssentialApps = nextAllowEss
 		cur.SuspendNonEssential = nextSuspend
 		if trimmedReason != "" {
@@ -776,6 +800,7 @@ func RequestGroupKillSwitch(
 		Id:                  newKillSwitchId(),
 		IssuedAtMs:          nowMs,
 		ExpiresAtMs:         targetExpires,
+		BlockAllInternet:    blockAllInternet,
 		AllowEssentialApps:  allowEssential,
 		SuspendNonEssential: suspendNonEssential,
 		Reason:              trimmedReason,

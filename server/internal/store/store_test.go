@@ -127,7 +127,7 @@ func TestFreshStateAndRoundTrip(t *testing.T) {
 	// Mutate state across groups, schedules, pending queue, and devices.
 	phonesPol := model.DefaultPolicy()
 	phonesPol.AllowLan = true
-	phonesPol.AllowedPackages = []string{"com.tailscale.ipn"}
+	phonesPol.RestrictedPackages = []string{"com.instagram.android"}
 	phonesPol.Schedules["bed"] = model.Schedule{
 		Id: "bed", Name: "Bedtime", Enabled: true,
 		DaysOfWeek: []int{1, 2, 3}, StartMin: 22 * 60, EndMin: 6 * 60,
@@ -153,7 +153,7 @@ func TestFreshStateAndRoundTrip(t *testing.T) {
 	}
 
 	raw, _ := os.ReadFile(statePath)
-	for _, wantKey := range []string{`"allowLan"`, `"allowedPackages"`, `"startMin"`, `"lastSeenMs"`} {
+	for _, wantKey := range []string{`"allowLan"`, `"restrictedPackages"`, `"startMin"`, `"lastSeenMs"`} {
 		if !strings.Contains(string(raw), wantKey) {
 			t.Fatalf("state.json missing unified key %s", wantKey)
 		}

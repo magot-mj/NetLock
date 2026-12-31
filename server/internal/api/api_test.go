@@ -721,7 +721,7 @@ func TestDeviceOnlyHandlerAndHubFacade(t *testing.T) {
 		}
 	}
 
-	// Send heartbeat with installed apps and seed allowedPackages so manifest options get enriched.
+	// Send heartbeat with installed apps so manifest options for both suspend and restrict get enriched.
 	if code := doJSON(t, h, http.MethodPost, "/v2/device/heartbeat", phonePeer, "", "", model.DeviceHeartbeatRequest{
 		DeviceId:   "dev-1",
 		DeviceName: "s23",
@@ -734,27 +734,41 @@ func TestDeviceOnlyHandlerAndHubFacade(t *testing.T) {
 		t.Fatalf("POST heartbeat with installedApps = %d, want 200", code)
 	}
 	srv.mu.Lock()
-	srv.state.Groups["default"].Policy.AllowedPackages = []string{"com.maps", "com.notes"}
+	srv.state.Groups["default"].Policy.RestrictedPackages = []string{"com.notes"}
 	srv.mu.Unlock()
 
-	// GET /hub/manifest returns id=netlock with 6 RO + 4 all + 4 default = 14 entities.
+	// Create an empty second group to verify fallback app-catalog inheritance.
+	if code := doJSON(t, h, http.MethodPost, "/v2/admin/groups", loopbackPeer, "", "", model.CreateGroupRequest{Id: "study", Name: "Study"}, nil); code != http.StatusCreated {
+		t.Fatalf("create group study = %d, want 201", code)
+	}
+
+	// GET /hub/manifest returns id=netlock with 7 RO + 6 all + 6 default + 6 study = 25 entities.
 	var manifest hubManifest
 	if code := doJSON(t, h, http.MethodGet, "/hub/manifest", loopbackPeer, "", "", nil, &manifest); code != http.StatusOK {
 		t.Fatalf("GET /hub/manifest = %d, want 200", code)
 	}
-	if manifest.Id != "netlock" || len(manifest.Entities) != 6+4+4 {
-		t.Fatalf("manifest = %+v, want id=netlock with 14 entities (6 ro + 4 all + 4 default)", manifest)
+	if manifest.Id != "netlock" || len(manifest.Entities) != 7+6+6+6 {
+		t.Fatalf("manifest = %+v, want id=netlock with 25 entities (7 ro + 6 all + 6 default + 6 study)", manifest)
 	}
-	var sawDefaultLock, sawYouTube, sawMapsLabel, sawNotesFallback bool
+	var sawDefaultLock, sawDefaultBlackout, sawDefaultFreeze, sawYouTube, sawMapsLabel, sawNotesFallback, sawStudyYouTube, sawStudyMaps, sawSuspendActive bool
 	for _, ent := range manifest.Entities {
 		if strings.HasPrefix(ent.Id, "device.") || strings.HasPrefix(ent.Id, "group.") {
 			t.Fatalf("unexpected prefixed entity in manifest: %s", ent.Id)
+		}
+		if ent.Id == "suspend_active" {
+			sawSuspendActive = true
 		}
 		if ent.Id == "default.lock" {
 			sawDefaultLock = true
 			if len(ent.PathLabels) != 2 || ent.PathLabels[0] != "Default" || ent.PathLabels[1] != "Lock" {
 				t.Fatalf("unexpected pathLabels for default.lock: %v", ent.PathLabels)
 			}
+		}
+		if ent.Id == "default.blackout" {
+			sawDefaultBlackout = true
+		}
+		if ent.Id == "default.freeze" {
+			sawDefaultFreeze = true
 		}
 		if ent.Id == "default.suspend" {
 			for _, opt := range ent.Options {
@@ -773,9 +787,24 @@ func TestDeviceOnlyHandlerAndHubFacade(t *testing.T) {
 				}
 			}
 		}
+		if ent.Id == "study.suspend" {
+			for _, opt := range ent.Options {
+				if opt.Value == "com.google.android.youtube" && opt.Label == "YouTube" {
+					sawStudyYouTube = true
+				}
+			}
+		}
+		if ent.Id == "study.restrict" {
+			for _, opt := range ent.Options {
+				if opt.Value == "com.maps" && opt.Label == "Maps" {
+					sawStudyMaps = true
+				}
+			}
+		}
 	}
-	if !sawDefaultLock || !sawYouTube || !sawMapsLabel || !sawNotesFallback {
-		t.Fatalf("manifest check failed: lock=%v yt=%v maps=%v notes=%v", sawDefaultLock, sawYouTube, sawMapsLabel, sawNotesFallback)
+	if !sawDefaultLock || !sawDefaultBlackout || !sawDefaultFreeze || !sawSuspendActive || !sawYouTube || !sawMapsLabel || !sawNotesFallback || !sawStudyYouTube || !sawStudyMaps {
+		t.Fatalf("manifest check failed: lock=%v blackout=%v freeze=%v suspActive=%v yt=%v maps=%v notes=%v studyYt=%v studyMaps=%v",
+			sawDefaultLock, sawDefaultBlackout, sawDefaultFreeze, sawSuspendActive, sawYouTube, sawMapsLabel, sawNotesFallback, sawStudyYouTube, sawStudyMaps)
 	}
 
 	// Reserved group ID "all" must be rejected.
@@ -787,7 +816,7 @@ func TestDeviceOnlyHandlerAndHubFacade(t *testing.T) {
 	if code := doJSON(t, h, http.MethodGet, "/hub/state", loopbackPeer, "", "", nil, &st); code != http.StatusOK {
 		t.Fatalf("GET /hub/state = %d, want 200", code)
 	}
-	if st.Values["devices_total"] != float64(1) || st.Values["groups_total"] != float64(1) || st.Values["internet_blocked"] != false || st.Values["kill_switch_min_left"] != float64(0) {
+	if st.Values["devices_total"] != float64(1) || st.Values["groups_total"] != float64(2) || st.Values["internet_blocked"] != false || st.Values["suspend_active"] != false || st.Values["kill_switch_min_left"] != float64(0) {
 		t.Fatalf("unexpected initial hub state values: %+v", st.Values)
 	}
 
@@ -842,11 +871,23 @@ func TestDeviceOnlyHandlerAndHubFacade(t *testing.T) {
 	if !cmdRes.Ok || cmdRes.Outcome != "applied" {
 		t.Fatalf("restrict failed: %+v", cmdRes)
 	}
-	doJSON(t, h, http.MethodPost, "/hub/command", loopbackPeer, "", "", hubCommandRequest{Entity: "default.focus", Value: 45}, &cmdRes)
-	if !cmdRes.Ok || cmdRes.Outcome != "applied" || cmdRes.State.Values["internet_blocked"] != true || cmdRes.State.Values["kill_switch_min_left"] != float64(45) {
-		t.Fatalf("focus failed: %+v", cmdRes)
+	// Freeze keeps internet_blocked=false and sets suspend_active=true.
+	doJSON(t, h, http.MethodPost, "/hub/command", loopbackPeer, "", "", hubCommandRequest{Entity: "default.freeze", Value: 30}, &cmdRes)
+	if !cmdRes.Ok || cmdRes.Outcome != "applied" || cmdRes.State.Values["internet_blocked"] != false || cmdRes.State.Values["suspend_active"] != true || cmdRes.State.Values["kill_switch_min_left"] != float64(30) {
+		t.Fatalf("freeze failed: %+v", cmdRes)
 	}
-	// Extending 45m focus to 60m via default.lock keeps suspendNonEssential=true.
+	var freezeGrp model.Group
+	doJSON(t, h, http.MethodGet, "/v2/admin/groups/default", loopbackPeer, "", "", nil, &freezeGrp)
+	if freezeGrp.Policy.RemoteKillSwitch.BlockAllInternet || !freezeGrp.Policy.RemoteKillSwitch.SuspendNonEssential || !freezeGrp.Policy.RemoteKillSwitch.AllowEssentialApps {
+		t.Fatalf("freeze flags unexpected: %+v", freezeGrp.Policy.RemoteKillSwitch)
+	}
+
+	// Blackout upgrades Freeze to blockAllInternet=true, allowEssentialApps=false, suspendNonEssential=true.
+	doJSON(t, h, http.MethodPost, "/hub/command", loopbackPeer, "", "", hubCommandRequest{Entity: "default.blackout", Value: 45}, &cmdRes)
+	if !cmdRes.Ok || cmdRes.Outcome != "applied" || cmdRes.State.Values["internet_blocked"] != true || cmdRes.State.Values["suspend_active"] != true || cmdRes.State.Values["kill_switch_min_left"] != float64(45) {
+		t.Fatalf("blackout failed: %+v", cmdRes)
+	}
+	// Extending 45m blackout to 60m via default.lock keeps blackout flags.
 	doJSON(t, h, http.MethodPost, "/hub/command", loopbackPeer, "", "", hubCommandRequest{Entity: "default.lock", Value: 60}, &cmdRes)
 	if !cmdRes.Ok || cmdRes.Outcome != "applied" || cmdRes.State.Values["kill_switch_min_left"] != float64(60) {
 		t.Fatalf("default.lock extend failed: %+v", cmdRes)
@@ -854,18 +895,21 @@ func TestDeviceOnlyHandlerAndHubFacade(t *testing.T) {
 
 	var grp model.Group
 	doJSON(t, h, http.MethodGet, "/v2/admin/groups/default", loopbackPeer, "", "", nil, &grp)
-	if !grp.Policy.RemoteKillSwitch.AllowEssentialApps || !grp.Policy.RemoteKillSwitch.SuspendNonEssential {
-		t.Fatalf("focus must keep allowEssentialApps=true and suspendNonEssential=true: %+v", grp.Policy.RemoteKillSwitch)
+	if !grp.Policy.RemoteKillSwitch.BlockAllInternet || grp.Policy.RemoteKillSwitch.AllowEssentialApps || !grp.Policy.RemoteKillSwitch.SuspendNonEssential {
+		t.Fatalf("blackout must keep blockAllInternet=true allowEssentialApps=false suspendNonEssential=true: %+v", grp.Policy.RemoteKillSwitch)
 	}
 	if len(grp.Policy.SuspendedPackages) != 1 || grp.Policy.SuspendedPackages[0] != "com.video" {
 		t.Fatalf("unexpected suspendedPackages: %v", grp.Policy.SuspendedPackages)
 	}
-	if len(grp.Policy.AllowedPackages) != 1 || grp.Policy.AllowedPackages[0] != "com.notes" {
-		t.Fatalf("unexpected allowedPackages: %v", grp.Policy.AllowedPackages)
+	if len(grp.Policy.RestrictedPackages) != 2 || grp.Policy.RestrictedPackages[0] != "com.maps" || grp.Policy.RestrictedPackages[1] != "com.notes" {
+		t.Fatalf("unexpected restrictedPackages: %v", grp.Policy.RestrictedPackages)
 	}
 
-	// Native admin endpoints for suspended-apps and kill-switch.
+	// Native admin endpoints for restricted-apps, suspended-apps, and kill-switch.
 	var mut model.MutationResult
+	if code := doJSON(t, h, http.MethodPut, "/v2/admin/groups/default/restricted-apps", loopbackPeer, "", "", model.SetAppsRequest{Mode: "add", Packages: []string{"com.chat"}}, &mut); code != http.StatusOK || mut.Outcome != "applied" {
+		t.Fatalf("PUT restricted-apps = %d res=%+v", code, mut)
+	}
 	if code := doJSON(t, h, http.MethodPut, "/v2/admin/groups/default/suspended-apps", loopbackPeer, "", "", model.SetAppsRequest{Mode: "add", Packages: []string{"com.social"}}, &mut); code != http.StatusOK || mut.Outcome != "applied" {
 		t.Fatalf("PUT suspended-apps = %d res=%+v", code, mut)
 	}

@@ -51,9 +51,12 @@ import com.netlock.app.domain.DelayClassifier
 import com.netlock.app.model.MAX_KILL_SWITCH_MINUTES
 import com.netlock.app.ui.NetLockUiState
 import com.netlock.app.ui.NetLockViewModel
+import com.netlock.app.ui.components.LockMode
+import com.netlock.app.ui.components.LockModeSelector
 import com.netlock.app.ui.components.MinimalCard
 import com.netlock.app.ui.components.PresetRowWithCustom
-import com.netlock.app.ui.components.TogglePill
+import com.netlock.app.ui.components.lockModeActionLabel
+import com.netlock.app.ui.components.lockModeFrom
 
 private const val ADB_COMMAND =
     "adb shell dpm set-device-owner com.netlock.app/.dpc.NetLockDeviceAdminReceiver"
@@ -61,8 +64,9 @@ private const val ADB_COMMAND =
 @Composable
 fun ControlScreen(
     uiState: NetLockUiState,
-    onEngageKillSwitch: (Int, Boolean, Boolean) -> Unit,
+    onEngageKillSwitch: (Int, Boolean, Boolean, Boolean) -> Unit,
     onExtendKillSwitch: (Int) -> Unit,
+    onTightenBlockInternet: () -> Unit,
     onTightenDisableEssential: () -> Unit,
     onTightenSuspendNonEssential: () -> Unit,
     onRefreshStatus: () -> Unit,
@@ -85,9 +89,13 @@ fun ControlScreen(
 
     var selectedMinutes by remember { mutableIntStateOf(60) }
     var customMinutesText by remember { mutableStateOf("") }
+    var selectedMode by remember { mutableStateOf(LockMode.LOCK) }
     var allowEssentialApps by remember { mutableStateOf(true) }
-    var suspendNonEssential by remember { mutableStateOf(false) }
     var showConfirmKillSwitch by remember { mutableStateOf(false) }
+
+    val blockAllInternet = selectedMode != LockMode.FREEZE
+    val suspendNonEssential = selectedMode != LockMode.LOCK
+    val actionLabel = lockModeActionLabel(selectedMode, allowEssentialApps)
 
     val customParsed = customMinutesText.toIntOrNull()
     val customValid = customMinutesText.isBlank() ||
@@ -214,23 +222,28 @@ fun ControlScreen(
                     trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
                 )
 
-                // Exact same two static pills — color shows state, one-way tighten only while active.
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TogglePill(
-                        label = "Essential",
-                        selected = ks?.allowEssentialApps == true,
-                        onClick = {
-                            if (ks?.allowEssentialApps == true) onTightenDisableEssential()
+                // Unified 2-row mode selector — one-way tighten only while active.
+                val ksBlocksNet = ks?.blockAllInternet != false
+                val ksSuspend = ks?.suspendNonEssential == true
+                val ksAllowEss = ks?.allowEssentialApps == true
+                val activeMode = lockModeFrom(ksBlocksNet, ksSuspend)
+                LockModeSelector(
+                    selectedMode = activeMode,
+                    allowEssentialApps = ksBlocksNet && ksAllowEss,
+                    lockEnabled = activeMode == LockMode.LOCK,
+                    focusEnabled = true,
+                    freezeEnabled = activeMode == LockMode.FREEZE,
+                    essentialEnabled = ksBlocksNet && ksAllowEss,
+                    onSelectMode = { mode ->
+                        if (mode == LockMode.FOCUS) {
+                            if (!ksBlocksNet) onTightenBlockInternet()
+                            else if (!ksSuspend) onTightenSuspendNonEssential()
                         }
-                    )
-                    TogglePill(
-                        label = "Suspend",
-                        selected = ks?.suspendNonEssential == true,
-                        onClick = {
-                            if (ks?.suspendNonEssential != true) onTightenSuspendNonEssential()
-                        }
-                    )
-                }
+                    },
+                    onToggleEssential = {
+                        if (ksBlocksNet && ksAllowEss) onTightenDisableEssential()
+                    }
+                )
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -271,18 +284,12 @@ fun ControlScreen(
                     customValid = customValid
                 )
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TogglePill(
-                        label = "Essential",
-                        selected = allowEssentialApps,
-                        onClick = { allowEssentialApps = !allowEssentialApps }
-                    )
-                    TogglePill(
-                        label = "Suspend",
-                        selected = suspendNonEssential,
-                        onClick = { suspendNonEssential = !suspendNonEssential }
-                    )
-                }
+                LockModeSelector(
+                    selectedMode = selectedMode,
+                    allowEssentialApps = allowEssentialApps,
+                    onSelectMode = { selectedMode = it },
+                    onToggleEssential = { allowEssentialApps = !allowEssentialApps }
+                )
 
                 Button(
                     onClick = { showConfirmKillSwitch = true },
@@ -297,7 +304,7 @@ fun ControlScreen(
                         .height(42.dp)
                 ) {
                     Text(
-                        text = "Lock",
+                        text = actionLabel,
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -341,7 +348,9 @@ fun ControlScreen(
                     tint = MaterialTheme.colorScheme.error
                 )
             },
-            title = { Text("Lock for ${DelayClassifier.formatMinutes(effectiveDurationMinutes)}?") },
+            title = {
+                Text("$actionLabel for ${DelayClassifier.formatMinutes(effectiveDurationMinutes)}?")
+            },
             text = { Text("No early unlock.") },
             confirmButton = {
                 Button(
@@ -350,13 +359,14 @@ fun ControlScreen(
                         onEngageKillSwitch(
                             effectiveDurationMinutes,
                             allowEssentialApps,
-                            suspendNonEssential
+                            suspendNonEssential,
+                            blockAllInternet
                         )
                     },
                     shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
                 ) {
-                    Text("Lock")
+                    Text(actionLabel)
                 }
             },
             dismissButton = {

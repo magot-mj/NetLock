@@ -60,6 +60,7 @@ data class KillSwitchState(
     val startedAtElapsedMs: Long,
     val bootCount: Int,
     val reason: String = "Kill Switch",
+    val blockAllInternet: Boolean = true,
     val allowEssentialApps: Boolean = true,
     val suspendNonEssential: Boolean = false
 )

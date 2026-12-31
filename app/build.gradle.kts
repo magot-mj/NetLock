@@ -20,7 +20,7 @@ android {
 
     defaultConfig {
         applicationId = "com.netlock.app"
-        minSdk = 29
+        minSdk = 34
         targetSdk = 35
         versionCode = 3
         versionName = "2.2.0"

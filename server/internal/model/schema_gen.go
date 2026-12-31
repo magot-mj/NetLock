@@ -62,20 +62,21 @@ type RemoteKillSwitch struct {
 	Id                  string `json:"id"`
 	IssuedAtMs          int64  `json:"issuedAtMs"`
 	ExpiresAtMs         int64  `json:"expiresAtMs"`
+	BlockAllInternet    bool   `json:"blockAllInternet"`
 	AllowEssentialApps  bool   `json:"allowEssentialApps"`
 	SuspendNonEssential bool   `json:"suspendNonEssential"`
 	Reason              string `json:"reason"`
 }
 
 type GroupPolicy struct {
-	DelayMinutes      int                 `json:"delayMinutes"`
-	Schedules         map[string]Schedule `json:"schedules"`
-	Hardening         Hardening           `json:"hardening"`
-	Dns               DnsConfig           `json:"dns"`
-	AllowedPackages   []string            `json:"allowedPackages"`
-	SuspendedPackages []string            `json:"suspendedPackages"`
-	RemoteKillSwitch  RemoteKillSwitch    `json:"remoteKillSwitch"`
-	AllowLan          bool                `json:"allowLan"`
+	DelayMinutes       int                 `json:"delayMinutes"`
+	Schedules          map[string]Schedule `json:"schedules"`
+	Hardening          Hardening           `json:"hardening"`
+	Dns                DnsConfig           `json:"dns"`
+	RestrictedPackages []string            `json:"restrictedPackages"`
+	SuspendedPackages  []string            `json:"suspendedPackages"`
+	RemoteKillSwitch   RemoteKillSwitch    `json:"remoteKillSwitch"`
+	AllowLan           bool                `json:"allowLan"`
 }
 
 type HealthResponse struct {

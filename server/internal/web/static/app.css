@@ -605,12 +605,21 @@ select.field {
   background: var(--accent-fg);
 }
 
+.switch input:disabled + .slider {
+  opacity: 0.45;
+  cursor: default;
+}
+
 /* Setting rows */
 .setting-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding: 5px 0;
+}
+
+.setting-row.disabled {
+  color: var(--text-muted);
 }
 
 .app-item {
@@ -680,6 +689,7 @@ select.field {
 .audit-row {
   padding: 8px 12px;
   border-radius: 12px;
+  border-bottom: 0;
   background: var(--surface);
   display: flex;
   flex-direction: column;

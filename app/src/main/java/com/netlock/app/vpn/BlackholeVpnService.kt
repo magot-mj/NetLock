@@ -9,7 +9,6 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.IpPrefix
 import android.net.VpnService
-import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -108,15 +107,11 @@ class BlackholeVpnService : VpnService() {
 
         val notification: Notification = builder.build()
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
-        }
+        startForeground(
+            NOTIFICATION_ID,
+            notification,
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED
+        )
     }
 
     @Synchronized
@@ -135,7 +130,7 @@ class BlackholeVpnService : VpnService() {
             .addDnsServer("2001:db8::2")
             .setBlocking(true)
 
-        if (allowLan && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        if (allowLan) {
             for ((addr, prefixLen) in LAN_EXCLUDED_ROUTES) {
                 runCatching {
                     builder.excludeRoute(IpPrefix(InetAddress.getByName(addr), prefixLen))

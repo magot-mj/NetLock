@@ -64,6 +64,7 @@ data class RemoteKillSwitch(
     val id: String = "",
     val issuedAtMs: Long = 0L,
     val expiresAtMs: Long = 0L,
+    val blockAllInternet: Boolean = true,
     val allowEssentialApps: Boolean = true,
     val suspendNonEssential: Boolean = false,
     val reason: String = "Remote Kill Switch"
@@ -75,7 +76,7 @@ data class GroupPolicy(
     val schedules: Map<String, Schedule> = emptyMap(),
     val hardening: Hardening = Hardening(),
     val dns: DnsConfig = DnsConfig(),
-    val allowedPackages: Set<String> = emptySet(),
+    val restrictedPackages: Set<String> = emptySet(),
     val suspendedPackages: Set<String> = emptySet(),
     val remoteKillSwitch: RemoteKillSwitch = RemoteKillSwitch(),
     val allowLan: Boolean = false

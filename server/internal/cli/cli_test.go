@@ -140,8 +140,11 @@ func TestCLIPolicyMutationsAndPartialHardening(t *testing.T) {
 	if code, _, errOut := execCLI(t, ts.URL, "dns", "set", "--mode", "LOCKED_HOST", "--host", "family.cloudflare-dns.com"); code != 0 {
 		t.Fatalf("dns set: code=%d err=%q", code, errOut)
 	}
-	if code, _, errOut := execCLI(t, ts.URL, "apps", "add", "com.maps"); code != 0 {
-		t.Fatalf("apps add: code=%d err=%q", code, errOut)
+	if code, _, errOut := execCLI(t, ts.URL, "restricted", "add", "com.maps"); code != 0 {
+		t.Fatalf("restricted add: code=%d err=%q", code, errOut)
+	}
+	if code, _, errOut := execCLI(t, ts.URL, "restricted", "remove", "com.maps"); code != 0 {
+		t.Fatalf("restricted remove: code=%d err=%q", code, errOut)
 	}
 	if code, _, errOut := execCLI(t, ts.URL, "lan", "set", "off"); code != 0 {
 		t.Fatalf("lan set: code=%d err=%q", code, errOut)
@@ -161,8 +164,11 @@ func TestCLIPolicyMutationsAndPartialHardening(t *testing.T) {
 	if grp.Policy.Dns.Mode != model.DnsLockedHost || grp.Policy.Dns.Hostname != "family.cloudflare-dns.com" {
 		t.Fatalf("unexpected dns: %+v", grp.Policy.Dns)
 	}
+	if len(grp.Policy.RestrictedPackages) != 1 || grp.Policy.RestrictedPackages[0] != "com.maps" {
+		t.Fatalf("expected com.maps restricted immediately, got %+v", grp.Policy.RestrictedPackages)
+	}
 	if len(grp.PendingQueue) != 1 {
-		t.Fatalf("expected queued apps addition, got %+v", grp.PendingQueue)
+		t.Fatalf("expected queued restricted removal, got %+v", grp.PendingQueue)
 	}
 }
 
@@ -361,13 +367,25 @@ func TestCLISuspendedAppsAndRemoteLock(t *testing.T) {
 		t.Fatalf("suspended replace code=%d out=%q err=%q", code, out, errOut)
 	}
 
-	// Engage 30m remote Lock.
-	code, out, errOut = execCLI(t, ts.URL, "lock", "30")
-	if code != 0 || !strings.Contains(out, "applied") {
-		t.Fatalf("lock 30 code=%d out=%q err=%q", code, out, errOut)
+	// Reject invalid --freeze combinations.
+	if code, _, _ := execCLI(t, ts.URL, "lock", "30", "--freeze", "--focus"); code == 0 {
+		t.Fatalf("expected error for --freeze --focus")
+	}
+	if code, _, _ := execCLI(t, ts.URL, "lock", "30", "--freeze", "--no-essential"); code == 0 {
+		t.Fatalf("expected error for --freeze --no-essential")
 	}
 
-	// Tighten with 15m --focus: switches to Focus without shortening expiry.
+	// Engage 30m Freeze first, check status prints freeze=.
+	code, out, errOut = execCLI(t, ts.URL, "lock", "30", "--freeze")
+	if code != 0 || !strings.Contains(out, "applied") {
+		t.Fatalf("lock 30 --freeze code=%d out=%q err=%q", code, out, errOut)
+	}
+	code, freezeStatusOut, errOut := execCLI(t, ts.URL, "status")
+	if code != 0 || !strings.Contains(freezeStatusOut, "freeze=") {
+		t.Fatalf("status missing freeze= info: code=%d out=%q err=%q", code, freezeStatusOut, errOut)
+	}
+
+	// Tighten with 15m --focus: upgrades to Focus without shortening expiry.
 	_, rawBefore, _ := execCLI(t, ts.URL, "--json", "group", "show", "default")
 	var before model.Group
 	if err := json.Unmarshal([]byte(rawBefore), &before); err != nil {
@@ -382,22 +400,22 @@ func TestCLISuspendedAppsAndRemoteLock(t *testing.T) {
 	if err := json.Unmarshal([]byte(rawMid), &mid); err != nil {
 		t.Fatalf("unmarshal mid: %v", err)
 	}
-	if !mid.Policy.RemoteKillSwitch.SuspendNonEssential || mid.Policy.RemoteKillSwitch.ExpiresAtMs < before.Policy.RemoteKillSwitch.ExpiresAtMs {
+	if !mid.Policy.RemoteKillSwitch.BlockAllInternet || !mid.Policy.RemoteKillSwitch.SuspendNonEssential || mid.Policy.RemoteKillSwitch.ExpiresAtMs < before.Policy.RemoteKillSwitch.ExpiresAtMs {
 		t.Fatalf("expected Focus tighten without shortening expiry: before=%+v mid=%+v", before.Policy.RemoteKillSwitch, mid.Policy.RemoteKillSwitch)
 	}
 
-	// Extend to 60m with --no-essential and custom reason.
+	// Extend to 60m with --no-essential and custom reason -> Blackout.
 	code, out, errOut = execCLI(t, ts.URL, "lock", "60", "--no-essential", "--reason", "deep work")
 	if code != 0 || !strings.Contains(out, "applied") {
 		t.Fatalf("lock 60 --no-essential code=%d out=%q err=%q", code, out, errOut)
 	}
 
 	code, statusOut, errOut := execCLI(t, ts.URL, "status")
-	if code != 0 || !strings.Contains(statusOut, "frozen=") || !strings.Contains(statusOut, "focus=") || !strings.Contains(statusOut, "no-essential") {
-		t.Fatalf("status missing frozen/focus info: code=%d out=%q err=%q", code, statusOut, errOut)
+	if code != 0 || !strings.Contains(statusOut, "suspended=") || !strings.Contains(statusOut, "restricted=") || !strings.Contains(statusOut, "blackout=") {
+		t.Fatalf("status missing suspended/restricted/blackout info: code=%d out=%q err=%q", code, statusOut, errOut)
 	}
 	code, showOut, errOut := execCLI(t, ts.URL, "group", "show", "default")
-	if code != 0 || !strings.Contains(showOut, "Frozen Apps (") || !strings.Contains(showOut, "Kill Switch: Focus") || !strings.Contains(showOut, "allowEssential=false") || !strings.Contains(showOut, "deep work") {
-		t.Fatalf("group show missing frozen/lock info: code=%d out=%q err=%q", code, showOut, errOut)
+	if code != 0 || !strings.Contains(showOut, "Suspended Apps (") || !strings.Contains(showOut, "Restricted Apps (") || !strings.Contains(showOut, "Kill Switch: Blackout") || !strings.Contains(showOut, "allowEssential=false") || !strings.Contains(showOut, "deep work") {
+		t.Fatalf("group show missing suspended/restricted/lock info: code=%d out=%q err=%q", code, showOut, errOut)
 	}
 }

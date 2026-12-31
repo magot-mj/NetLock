@@ -4,7 +4,6 @@ import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
@@ -138,11 +137,7 @@ object PolicyEnforcer {
         if (triggerAtEpochMs == null) return
 
         val safeTrigger = maxOf(triggerAtEpochMs, System.currentTimeMillis() + 500L)
-        val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            alarmManager.canScheduleExactAlarms()
-        } else {
-            true
-        }
+        val canExact = alarmManager.canScheduleExactAlarms()
 
         runCatching {
             if (canExact) {

@@ -139,17 +139,23 @@ object GroupSyncEngine {
                 clock = clock,
                 reason = remoteKs.reason.ifBlank { "Remote Kill Switch" },
                 allowEssentialApps = remoteKs.allowEssentialApps,
-                suspendNonEssential = remoteKs.suspendNonEssential
+                suspendNonEssential = remoteKs.suspendNonEssential,
+                blockAllInternet = remoteKs.blockAllInternet
             )
             return if (res is MutationOutcome.AppliedImmediately) res.policy else working
         }
 
         // One-way tighten flags even when the remote deadline does not extend.
-        if (!remoteKs.allowEssentialApps && active.allowEssentialApps) {
+        if (remoteKs.blockAllInternet && !active.blockAllInternet) {
+            val res = DelayClassifier.tightenKillSwitchBlockInternet(working)
+            if (res is MutationOutcome.AppliedImmediately) working = res.policy
+        }
+        val latestActive = working.killSwitch ?: return working
+        if (remoteKs.blockAllInternet && !remoteKs.allowEssentialApps && latestActive.allowEssentialApps) {
             val res = DelayClassifier.tightenKillSwitchDisableEssentialApps(working)
             if (res is MutationOutcome.AppliedImmediately) working = res.policy
         }
-        if (remoteKs.suspendNonEssential && !active.suspendNonEssential) {
+        if (remoteKs.suspendNonEssential && !latestActive.suspendNonEssential) {
             val res = DelayClassifier.tightenKillSwitchSuspendNonEssential(working)
             if (res is MutationOutcome.AppliedImmediately) working = res.policy
         }
@@ -161,9 +167,10 @@ object GroupSyncEngine {
                 durationMs = targetRem,
                 isExtension = false,
                 clock = clock,
-                reason = remoteKs.reason.ifBlank { active.reason },
+                reason = remoteKs.reason.ifBlank { latestActive.reason },
                 allowEssentialApps = remoteKs.allowEssentialApps,
-                suspendNonEssential = remoteKs.suspendNonEssential
+                suspendNonEssential = remoteKs.suspendNonEssential,
+                blockAllInternet = remoteKs.blockAllInternet
             )
             if (res is MutationOutcome.AppliedImmediately) working = res.policy
         }

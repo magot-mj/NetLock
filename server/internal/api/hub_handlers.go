@@ -95,6 +95,8 @@ func buildScopeEntities(prefix string, pathPrefix []string, suspendOpts, restric
 	return []hubEntity{
 		{Id: prefix + ".lock", Label: "Lock", Type: "number", Access: "wo", Prominence: "hidden", Unit: "min", Min: minDur, Max: maxDur, Step: stepDur, PathLabels: makePath("Lock")},
 		{Id: prefix + ".focus", Label: "Focus", Type: "number", Access: "wo", Prominence: "hidden", Unit: "min", Min: minDur, Max: maxDur, Step: stepDur, PathLabels: makePath("Focus")},
+		{Id: prefix + ".blackout", Label: "Blackout", Type: "number", Access: "wo", Prominence: "hidden", Unit: "min", Min: minDur, Max: maxDur, Step: stepDur, PathLabels: makePath("Blackout")},
+		{Id: prefix + ".freeze", Label: "Freeze", Type: "number", Access: "wo", Prominence: "hidden", Unit: "min", Min: minDur, Max: maxDur, Step: stepDur, PathLabels: makePath("Freeze")},
 		{Id: prefix + ".suspend", Label: "Suspend", Type: "string", Access: "wo", Prominence: "hidden", Options: suspendOpts, PathLabels: makePath("Suspend")},
 		{Id: prefix + ".restrict", Label: "Restrict", Type: "string", Access: "wo", Prominence: "hidden", Options: restrictOpts, PathLabels: makePath("Restrict")},
 	}
@@ -116,6 +118,7 @@ func (s *Server) handleHubManifest(w http.ResponseWriter, _ *http.Request) {
 	sort.Strings(groupIds)
 
 	allLabels := map[string]string{}
+	allInstalledPkgs := map[string]bool{}
 	allSuspendPkgs := map[string]bool{}
 	allRestrictPkgs := map[string]bool{}
 	groupLabels := make(map[string]map[string]string, len(groupIds))
@@ -140,6 +143,7 @@ func (s *Server) handleHubManifest(w http.ResponseWriter, _ *http.Request) {
 					}
 				}
 			}
+			allInstalledPkgs[app.PackageName] = true
 			allSuspendPkgs[app.PackageName] = true
 			if gPkgs != nil {
 				gPkgs[app.PackageName] = true
@@ -152,11 +156,18 @@ func (s *Server) handleHubManifest(w http.ResponseWriter, _ *http.Request) {
 		grp := s.state.Groups[gid]
 		gRestrict := map[string]bool{}
 		gSuspend := groupSuspendPkgs[gid]
-		for _, pkg := range grp.Policy.AllowedPackages {
+		if len(gSuspend) == 0 {
+			for pkg := range allInstalledPkgs {
+				gSuspend[pkg] = true
+			}
+		}
+		for pkg := range gSuspend {
 			gRestrict[pkg] = true
-			gSuspend[pkg] = true
 			allRestrictPkgs[pkg] = true
-			allSuspendPkgs[pkg] = true
+		}
+		for _, pkg := range grp.Policy.RestrictedPackages {
+			gRestrict[pkg] = true
+			allRestrictPkgs[pkg] = true
 		}
 		for _, pkg := range grp.Policy.SuspendedPackages {
 			gSuspend[pkg] = true
@@ -168,6 +179,15 @@ func (s *Server) handleHubManifest(w http.ResponseWriter, _ *http.Request) {
 				allSuspendPkgs[pkg] = true
 			}
 		}
+		labels := make(map[string]string, len(allLabels))
+		for pkg, label := range allLabels {
+			labels[pkg] = label
+		}
+		for pkg, label := range groupLabels[gid] {
+			if label != "" {
+				labels[pkg] = label
+			}
+		}
 		name := strings.TrimSpace(grp.Name)
 		if name == "" {
 			name = gid
@@ -175,8 +195,8 @@ func (s *Server) handleHubManifest(w http.ResponseWriter, _ *http.Request) {
 		groups = append(groups, groupMeta{
 			id:           gid,
 			name:         name,
-			suspendOpts:  buildAppOptions(gSuspend, groupLabels[gid]),
-			restrictOpts: buildAppOptions(gRestrict, groupLabels[gid]),
+			suspendOpts:  buildAppOptions(gSuspend, labels),
+			restrictOpts: buildAppOptions(gRestrict, labels),
 		})
 	}
 	s.mu.Unlock()
@@ -189,6 +209,7 @@ func (s *Server) handleHubManifest(w http.ResponseWriter, _ *http.Request) {
 		{Id: "devices_total", Label: "Devices", Type: "number", Access: "ro", Prominence: "primary", Widget: "value"},
 		{Id: "pending_total", Label: "Pending", Type: "number", Access: "ro", Prominence: "primary", Widget: "value"},
 		{Id: "internet_blocked", Label: "Internet blocked", Type: "bool", Access: "ro", Prominence: "secondary"},
+		{Id: "suspend_active", Label: "Suspend active", Type: "bool", Access: "ro", Prominence: "secondary"},
 		{Id: "kill_switch_min_left", Label: "Kill switch left", Type: "number", Access: "ro", Prominence: "secondary", Unit: "min", Widget: "value"},
 		{Id: "groups_total", Label: "Groups", Type: "number", Access: "ro", Prominence: "secondary", Widget: "value"},
 	}
@@ -210,12 +231,18 @@ func (s *Server) hubStateLocked(nowMs int64) hubState {
 	activeSchedules := 0
 	pendingTotal := 0
 	internetBlocked := false
+	suspendActive := false
 	var maxKsRemMs int64
 
 	for _, grp := range s.state.Groups {
 		pendingTotal += len(grp.PendingQueue)
 		if rem := grp.Policy.RemoteKillSwitch.ExpiresAtMs - nowMs; rem > 0 {
-			internetBlocked = true
+			if grp.Policy.RemoteKillSwitch.BlockAllInternet {
+				internetBlocked = true
+			}
+			if grp.Policy.RemoteKillSwitch.SuspendNonEssential {
+				suspendActive = true
+			}
 			if rem > maxKsRemMs {
 				maxKsRemMs = rem
 			}
@@ -227,6 +254,9 @@ func (s *Server) hubStateLocked(nowMs int64) hubState {
 				activeSchedules++
 				if sched.BlockAllInternet {
 					internetBlocked = true
+				}
+				if sched.SuspendNonEssential || len(sched.BlockedPackages) > 0 {
+					suspendActive = true
 				}
 			}
 		}
@@ -243,6 +273,7 @@ func (s *Server) hubStateLocked(nowMs int64) hubState {
 			"devices_total":        len(s.state.Devices),
 			"pending_total":        pendingTotal,
 			"internet_blocked":     internetBlocked,
+			"suspend_active":       suspendActive,
 			"kill_switch_min_left": ksMinLeft,
 			"groups_total":         len(s.state.Groups),
 		},
@@ -371,19 +402,31 @@ func (s *Server) handleHubCommand(w http.ResponseWriter, r *http.Request) {
 	reason := ""
 
 	switch action {
-	case "lock", "focus":
+	case "lock", "focus", "blackout", "freeze":
 		mins, valid := parseKillSwitchMinutes(req.Value)
 		if !valid {
 			reject("duration must be a whole number of minutes (1..43200)")
 			return
 		}
-		suspendNonEss := action == "focus"
+		blockNet := true
+		allowEss := true
+		suspendNonEss := false
 		label := "Lock"
-		if suspendNonEss {
+		switch action {
+		case "focus":
+			suspendNonEss = true
 			label = "Focus"
+		case "blackout":
+			allowEss = false
+			suspendNonEss = true
+			label = "Blackout"
+		case "freeze":
+			blockNet = false
+			suspendNonEss = true
+			label = "Freeze"
 		}
 		for _, grp := range targets {
-			out, err := policy.RequestGroupKillSwitch(s.state, grp, mins, true, suspendNonEss, label, actor, nowMs)
+			out, err := policy.RequestGroupKillSwitch(s.state, grp, mins, blockNet, allowEss, suspendNonEss, label, actor, nowMs)
 			if err != nil {
 				reject(err.Error())
 				return
@@ -429,7 +472,7 @@ func (s *Server) handleHubCommand(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, grp := range targets {
-			out, err := policy.RequestAllowedAppsChange(s.state, grp, "remove", []string{pkg}, actor, nowMs)
+			out, err := policy.RequestRestrictedAppsChange(s.state, grp, "add", []string{pkg}, actor, nowMs)
 			if err != nil {
 				reject(err.Error())
 				return
@@ -442,7 +485,7 @@ func (s *Server) handleHubCommand(w http.ResponseWriter, r *http.Request) {
 		if changed {
 			reason = "restricted " + pkg
 		} else {
-			reason = pkg + " not in essential list"
+			reason = pkg + " already restricted"
 		}
 
 	default:

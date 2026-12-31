@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
-import android.os.Build
 import android.provider.Telephony
 import android.view.inputmethod.InputMethodManager
 import com.netlock.app.model.InstalledApp
@@ -83,12 +82,7 @@ object ProtectedPackages {
         val pm = context.packageManager
         val protected = getProtectedSet(context)
         val installed = runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0L))
-            } else {
-                @Suppress("DEPRECATION")
-                pm.getInstalledApplications(0)
-            }
+            pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0L))
         }.getOrDefault(emptyList())
 
         return installed.asSequence()
@@ -106,12 +100,7 @@ object ProtectedPackages {
         val pm = context.packageManager
         val protected = getProtectedSet(context)
         val installed = runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0L))
-            } else {
-                @Suppress("DEPRECATION")
-                pm.getInstalledApplications(0)
-            }
+            pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0L))
         }.getOrDefault(emptyList())
 
         return installed.asSequence()
@@ -133,15 +122,10 @@ object ProtectedPackages {
     }
 
     private fun resolveDefaultPackage(pm: PackageManager, intent: Intent): String? {
-        val resolveInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            pm.resolveActivity(
-                intent,
-                PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong())
-            )
-        } else {
-            @Suppress("DEPRECATION")
-            pm.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
-        }
+        val resolveInfo = pm.resolveActivity(
+            intent,
+            PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong())
+        )
         return resolveInfo?.activityInfo?.packageName
     }
 }

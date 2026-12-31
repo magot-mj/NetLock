@@ -3,7 +3,6 @@ package com.netlock.app.dpc
 import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
-import android.os.Build
 import android.os.UserManager
 import android.util.Log
 import com.netlock.app.model.DnsConfig
@@ -46,13 +45,8 @@ class DpcController(context: Context) {
 
         if (config.lockDateTime) {
             runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    dpm.setAutoTimeEnabled(admin, true)
-                    dpm.setAutoTimeZoneEnabled(admin, true)
-                } else {
-                    @Suppress("DEPRECATION")
-                    dpm.setAutoTimeRequired(admin, true)
-                }
+                dpm.setAutoTimeEnabled(admin, true)
+                dpm.setAutoTimeZoneEnabled(admin, true)
             }.onFailure {
                 Log.w(TAG, "Failed to lock auto time", it)
             }

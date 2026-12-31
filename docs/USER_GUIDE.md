@@ -1,6 +1,6 @@
 # NetLock User Guide (App Usage Documentation)
 
-NetLock (`v1.1.0`) is an Android **Device Owner (DPC)** internet lock and productivity control app designed for **Samsung One UI** (Android 10 / One UI 2 and newer). It enforces self-imposed internet blackouts and distracting-app suspensions with strict anti-bypass delays and pull-only group sync from your Fedora **Go `v2.1.0` server** over Tailscale.
+NetLock (`v2.2.0`, `versionCode = 3`) is an Android **Device Owner (DPC)** internet lock and productivity control app designed for **Samsung One UI** (Android 14+ / `minSdk = 34`). It enforces self-imposed internet blackouts and distracting-app suspensions with strict anti-bypass delays and pull-only group sync from your Fedora **Go `v2.2.0` server** over Tailscale.
 
 ---
 
@@ -20,17 +20,18 @@ NetLock (`v1.1.0`) is an Android **Device Owner (DPC)** internet lock and produc
 - **Device Owner release window:** once matured, the **Release Ready** banner stays valid for **15 minutes** (and clears automatically if a Kill Switch or schedule becomes active).
 
 ### Group Policy vs. Local Policy (`effective(group, local)`)
-When connected to your Go `v2.1.0` server, your device is assigned to an isolated group (default: `default`) and pulls its group policy **read-only**. Your phone combines the group snapshot with your local rules:
+When connected to your Go `v2.2.0` server, your device is assigned to an isolated group (default: `default`) and pulls its group policy **read-only**. Your phone combines the group snapshot with your local rules:
 
 | Setting | Synced from Group | Effective Rule on Phone |
 |---|---|---|
-| **Kill Switch** | No — **Always Local** | Never syncs between phones. |
+| **Kill Switch** | Local + optional group `remoteKillSwitch` | Merged monotonically onto phones (stricter expiry and flags win). |
 | **Delay** | Yes (`delayMinutes`) | `max(local, group)` |
 | **Schedules** | Yes (read-only cards) | Union — local schedules use device timezone; group schedules use `group.timezone`. |
 | **Hardening** | Yes | Bitwise OR per flag (either side enabling locks it on). |
 | **Private DNS** | Yes | Higher strictness (`OFF < SYSTEM_DEFAULT < LOCKED_HOST`). |
 | **Allow LAN** | Yes (opt-in) | `local \|\| group` (local `false → true` waits out delay). |
-| **Essential Apps** | Yes (`allowedPackages`) | Union `local + group` (active `allowEssentialApps = false` still blocks all). |
+| **Essential Apps** | Device-local (`local.allowedPackages`) | Server `restrictedPackages` subtracts from local Essential apps during `Internet` locks (`allowEssentialApps` is internet-only; `NON_ESSENTIAL` suspension always exempts local Essential apps). |
+| **Suspend** | Device owns mode (`CUSTOM`/`NON_ESSENTIAL`/`ALL`) | Group schedules with `Suspend` honor each device's local mode; group `suspendedPackages` adds extra apps only during active `Suspend`/`Focus` windows. |
 | **Device Owner Release** | No — **Always Local** | Always applies only to that phone. |
 
 ---
@@ -87,19 +88,18 @@ Upgrades preserve your Device Owner status, local schedules, active timers, grou
 ### Control Tab
 - **Setup Card** (shown only before Device Owner is active): displays the ADB provisioning command with a copy button and **Recheck**.
 - **Live Protection Banner**: shows whether internet is unlocked, locked by the Blackhole VPN, or whether non-essential/specific apps are suspended, along with `Delay`, pending count, `[Group: <name>]`, and active local/group schedule names.
-- **Kill Switch**:
-  - Choose a preset (`15m`, `30m`, `1h`, `2h`, `4h`, `8h`) or custom minutes (up to `43,200` = 30 days).
-  - Compact inline chips:
-    - **Allow essential (`N`)** — defaults **on** when essential apps exist.
-    - **Suspend others** — opt-in (defaults **off**); suspends non-essential, non-protected apps while the Kill Switch runs.
-  - While active: displays a monotonic `HH:MM:SS` countdown, progress bar, extend buttons (`+15m`, `+30m`, `+1h`, `+2h`), and one-way tighten buttons (**Block essential** / **Suspend others**). Shortening or loosening midway is blocked.
+- **Quick Lock**:
+  - Choose a preset (`15m`, `30m`, `1h`, `2h`, `4h`) or custom minutes (up to `43,200` = 30 days).
+  - Mode pills: **Lock** (internet only), **Focus** (internet + suspend), or **Freeze** (suspend only; internet stays on).
+  - **Essential** toggle (shown for **Lock** and **Focus**, hidden in **Freeze**): sliding switch on/off controlling whether essential apps keep internet during the lock.
+  - While active: displays a monotonic `HH:MM:SS` countdown, progress bar, extend buttons (`+15m`, `+30m`, `+1h`, `+2h`), and one-way tighten controls (turning **Essential** off disables/dims the toggle; switching to **Focus** cannot be loosened back to **Lock**).
 
 ### Schedules Tab
 - **Read-only Group Schedules**: shown at the top with a `[Group: <name>]` badge and `ACTIVE` / `EXPIRED` / `OFF` status. Edit group schedules from your Fedora PC with `netlock ctl schedule ...`.
 - **Local Schedules**: tap **+** to create a recurring schedule:
   - **Days**: any combination of `M T W T F S S`.
   - **Start / End Time**: `Start < End` (same-day), `Start > End` (overnight `+1d`), or `Start == End` (24-hour blackout).
-  - **Block internet** switch + inline chips (**Allow essential**, **Suspend others**).
+  - Mode pills (**Lock**, **Focus**, **Freeze**) + **Essential** sliding toggle (hidden when **Freeze** is selected).
   - **Suspended apps**: searchable picker of installed user/launchable apps (core system apps, dialer, SMS, launcher, keyboards, Play Services, Tailscale, and NetLock itself are always protected).
   - **Expires in (days)**: `7d`, `30d`, `60d`, `90d` chips or custom `1..90` (defaults to `30d`). Expired schedules show an `EXPIRED` badge and a one-click **Reactivate** button.
   - A live chip at the bottom tells you before saving whether the edit will **Queue** behind your delay or active lock-in.
@@ -168,8 +168,9 @@ netlock ctl schedule add --group phones --id bed --name Bedtime --days weekdays 
 netlock ctl suspended add --group phones com.instagram.android
 netlock ctl suspended list --group phones
 netlock ctl suspended remove --group phones com.instagram.android   # queued behind delay
+netlock ctl lock 30 --group phones --freeze                        # remote Freeze (Suspend only, internet stays on)
 netlock ctl lock 60 --group phones                                 # remote Lock (allow essential)
-netlock ctl lock 90 --group phones --focus --no-essential          # extend + Focus + block essential
+netlock ctl lock 90 --group phones --focus --no-essential          # extend + Blackout (all internet blocked + Suspend)
 netlock ctl lan set on --group phones
 netlock ctl delay set 90 --group phones
 netlock ctl pending list --group phones
@@ -177,9 +178,9 @@ netlock ctl audit --tail 10
 ```
 
 You can also manage all of the above in NetLock's **Web Dashboard** (`http://127.0.0.1:8765/` or embedded inside **Hub** at `https://hub.mgt.home`):
-- **Kill Switch card:** Shows live countdown when active, duration presets (`15m`, `30m`, `1h`, `2h`, `4h` or custom up to `43200m`), `Lock` / `Focus` mode pills, and `Essential` toggle (one-way locked off once tightened).
-- **Frozen Apps & Essential modals:** Display friendly app names with autocomplete pulled from each device's reported installed app catalog. Freezing applies immediately; unfreezing queues behind the group delay.
-- **Hub Automations:** NetLock exposes tighten-only actions (`lock`, `focus`, `suspend`, `restrict`) scoped to `all.*` or `<groupId>.*` so Hub scenes and schedules can tighten protection without ever loosening rules.
+- **Kill Switch card:** Shows live countdown when active, duration presets (`15m`, `30m`, `1h`, `2h`, `4h` or custom up to `43200m`), `Lock` / `Focus` / `Freeze` mode pills, and `Essential` toggle (one-way tightened once active).
+- **Restricted & Suspend modals:** Display friendly app names with autocomplete pulled from each device's reported installed app catalog, per-app `×` remove, and a `Clear` button. Additions apply immediately; removals queue behind the group delay. Both lists apply only during active lock/schedule windows (`Restricted` during `Internet` locks; `Suspend` during `Suspend`/`Focus`/`Freeze`/`Blackout` windows).
+- **Hub Automations:** NetLock exposes tighten-only actions (`lock`, `focus`, `blackout`, `freeze`, `suspend`, `restrict`) scoped to `all.*` or `<groupId>.*` and read-only `internet_blocked` / `suspend_active` state metrics so Hub scenes, schedules, and event rules can tighten protection without ever loosening rules.
 
 ### How Sync Behaves on Phones
 - Runs automatically on app resume and every 15 minutes via `SyncWorker`.

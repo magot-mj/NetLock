@@ -339,31 +339,39 @@ object PolicyEvaluator {
         val activeGroupScheduleIds = activeGroupSchedules.map { it.id }.toSet()
 
         val allActiveSchedules = activeLocalSchedules + activeGroupSchedules
-        val blockAllInternet = killSwitchActive || allActiveSchedules.any { it.blockAllInternet }
-        val localSuspendTriggered = (killSwitchActive && working.killSwitch?.suspendNonEssential == true) ||
-            activeLocalSchedules.any { it.suspendNonEssential }
-        val groupSuspendTriggered = activeGroupSchedules.any { it.suspendNonEssential }
+        val ksBlocksInternet = killSwitchActive && working.killSwitch?.blockAllInternet != false
+        val blockAllInternet = ksBlocksInternet || allActiveSchedules.any { it.blockAllInternet }
+        val suspendTriggered = (killSwitchActive && working.killSwitch?.suspendNonEssential == true) ||
+            activeLocalSchedules.any { it.suspendNonEssential } ||
+            activeGroupSchedules.any { it.suspendNonEssential }
 
-        val suspendAllUserApps = localSuspendTriggered && working.suspendMode == SuspendMode.ALL
-        val suspendNonEssential = groupSuspendTriggered ||
-            (localSuspendTriggered && working.suspendMode == SuspendMode.NON_ESSENTIAL)
-        val localCustomSuspended = if (localSuspendTriggered && working.suspendMode == SuspendMode.CUSTOM) {
+        val suspendAllUserApps = suspendTriggered && working.suspendMode == SuspendMode.ALL
+        val suspendNonEssential = suspendTriggered && working.suspendMode == SuspendMode.NON_ESSENTIAL
+        val localCustomSuspended = if (suspendTriggered && working.suspendMode == SuspendMode.CUSTOM) {
             working.suspendedPackages
+        } else {
+            emptySet()
+        }
+        val groupLockSuspended = if (suspendTriggered) {
+            groupSnapshot?.policy?.suspendedPackages.orEmpty()
         } else {
             emptySet()
         }
         val desiredSuspendedPackages = allActiveSchedules
             .flatMap { it.blockedPackages }
-            .toSet() + localCustomSuspended + groupSnapshot?.policy?.suspendedPackages.orEmpty()
+            .toSet() + localCustomSuspended + groupLockSuspended
 
-        // Effective policy = stricter(group, local); see docs for LAN & essential-app pool rationale.
-        val effectiveAllowedPool = working.allowedPackages +
-            (groupSnapshot?.policy?.allowedPackages ?: emptySet())
-        val anyActiveBlocksEssential =
-            (killSwitchActive && working.killSwitch?.allowEssentialApps != true) ||
-                allActiveSchedules.any { (it.blockAllInternet || it.suspendNonEssential) && !it.allowEssentialApps }
-        val effectiveEssentialPackages = if (anyActiveBlocksEssential) emptySet() else effectiveAllowedPool
-        val effectiveAllowedInternetPackages = if (blockAllInternet) effectiveEssentialPackages else emptySet()
+        // Essential apps are owned per device; allowEssentialApps is internet-only and server restrictedPackages subtracts from it.
+        val effectiveEssentialPackages = working.allowedPackages
+        val anyActiveBlocksEssentialInternet =
+            (ksBlocksInternet && working.killSwitch?.allowEssentialApps != true) ||
+                allActiveSchedules.any { it.blockAllInternet && !it.allowEssentialApps }
+        val groupRestricted = groupSnapshot?.policy?.restrictedPackages.orEmpty()
+        val effectiveAllowedInternetPackages = if (blockAllInternet && !anyActiveBlocksEssentialInternet) {
+            working.allowedPackages - groupRestricted
+        } else {
+            emptySet()
+        }
 
         val effectiveAllowLan = working.allowLan || (groupSnapshot?.policy?.allowLan == true)
         val effectiveHardening = mergeStricterHardening(working.hardening, groupSnapshot?.policy?.hardening)
@@ -391,7 +399,7 @@ object PolicyEvaluator {
 
         val internetBlockEndsAtEpochMs = when {
             !blockAllInternet -> null
-            killSwitchActive -> clock.epochMs + killSwitchRemainingMs
+            ksBlocksInternet -> clock.epochMs + killSwitchRemainingMs
             else -> nextTransitionEpochMs
         }
 

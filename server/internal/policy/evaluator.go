@@ -379,10 +379,10 @@ func applyAction(state *model.ServerState, group *model.Group, action model.Pend
 		}
 		group.Policy.Dns = *action.UpdatedDns
 
-	case model.ActionLoosenAllowedApps:
+	case model.ActionLoosenRestrictedApps:
 		pkgs := make([]string, len(action.UpdatedPackages))
 		copy(pkgs, action.UpdatedPackages)
-		group.Policy.AllowedPackages = pkgs
+		group.Policy.RestrictedPackages = pkgs
 
 	case model.ActionLoosenSuspendedApps:
 		pkgs := make([]string, len(action.UpdatedPackages))

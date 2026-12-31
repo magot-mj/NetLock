@@ -114,7 +114,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("PUT /v2/admin/groups/{id}/delay", s.requireAdmin(s.handleSetDelay))
 	s.mux.HandleFunc("PUT /v2/admin/groups/{id}/hardening", s.requireAdmin(s.handleSetHardening))
 	s.mux.HandleFunc("PUT /v2/admin/groups/{id}/dns", s.requireAdmin(s.handleSetDns))
-	s.mux.HandleFunc("PUT /v2/admin/groups/{id}/apps", s.requireAdmin(s.handleSetApps))
+	s.mux.HandleFunc("PUT /v2/admin/groups/{id}/restricted-apps", s.requireAdmin(s.handleSetRestrictedApps))
 	s.mux.HandleFunc("PUT /v2/admin/groups/{id}/suspended-apps", s.requireAdmin(s.handleSetSuspendedApps))
 	s.mux.HandleFunc("POST /v2/admin/groups/{id}/kill-switch", s.requireAdmin(s.handleGroupKillSwitch))
 	s.mux.HandleFunc("PUT /v2/admin/groups/{id}/lan", s.requireAdmin(s.handleSetLan))

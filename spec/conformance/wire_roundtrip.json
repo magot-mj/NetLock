@@ -37,7 +37,7 @@
         "mode": "LOCKED_HOST",
         "hostname": "dns.quad9.net"
       },
-      "allowedPackages": ["com.google.android.apps.maps"],
+      "restrictedPackages": ["com.google.android.apps.maps"],
       "allowLan": true
     },
     "pendingQueue": [

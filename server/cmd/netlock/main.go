@@ -65,6 +65,7 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 	fs.SetOutput(stderr)
 
 	dataDir := fs.String("data-dir", defaultDataDir(), "Directory for config.json, state.json, and audit.jsonl")
+	archiveDir := fs.String("archive-dir", store.DefaultArchiveDir, "Base archive directory for rotated audit logs")
 	listenLocal := fs.String("listen-local", "127.0.0.1:8765", "Loopback bind address")
 	listenTailscale := fs.String("listen-tailscale", "", "Optional Tailscale bind address (e.g. 100.106.217.111:8765)")
 	tsDeviceOnly := fs.Bool("tailscale-device-only", false, "Serve only /health and /v2/device/* on --listen-tailscale")
@@ -78,6 +79,11 @@ func runServe(args []string, stdout, stderr io.Writer) error {
 	st, err := store.NewJSONStore(*dataDir)
 	if err != nil {
 		return err
+	}
+	if strings.TrimSpace(*archiveDir) == "" {
+		st.SetArchiveDir("")
+	} else {
+		st.SetArchiveDir(filepath.Join(*archiveDir, "netlock"))
 	}
 	cfg, err := st.LoadConfig(*tz)
 	if err != nil {

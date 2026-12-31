@@ -18,11 +18,21 @@ func (s *Server) handleAdminStatus(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	modes := map[string]string{}
+	for id, g := range s.state.Groups {
+		if m := policy.KillSwitchMode(g.Policy.RemoteKillSwitch, nowMs); m != "" {
+			modes[id] = m
+		}
+	}
+	if len(modes) == 0 {
+		modes = nil
+	}
 	resp := model.AdminStatusResponse{
-		ServerTimeMs: nowMs,
-		Revision:     s.state.Revision,
-		Groups:       cloneGroupsMap(s.state.Groups),
-		Devices:      cloneDevicesMap(s.state.Devices),
+		ServerTimeMs:          nowMs,
+		Revision:              s.state.Revision,
+		Groups:                cloneGroupsMap(s.state.Groups),
+		Devices:               cloneDevicesMap(s.state.Devices),
+		ActiveKillSwitchModes: modes,
 	}
 	s.mu.Unlock()
 
@@ -265,14 +275,14 @@ func (s *Server) handleSetDns(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) handleSetApps(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleSetRestrictedApps(w http.ResponseWriter, r *http.Request) {
 	var req model.SetAppsRequest
 	if err := decodeJSON(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	s.mutateGroup(w, r, func(grp *model.Group, actor string, nowMs int64) (policy.Outcome, int, error) {
-		out, err := policy.RequestAllowedAppsChange(s.state, grp, req.Mode, req.Packages, actor, nowMs)
+		out, err := policy.RequestRestrictedAppsChange(s.state, grp, req.Mode, req.Packages, actor, nowMs)
 		return out, http.StatusBadRequest, err
 	})
 }
@@ -295,12 +305,16 @@ func (s *Server) handleGroupKillSwitch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	blockNet := true
+	if req.BlockAllInternet != nil {
+		blockNet = *req.BlockAllInternet
+	}
 	allowEss := true
 	if req.AllowEssentialApps != nil {
 		allowEss = *req.AllowEssentialApps
 	}
 	s.mutateGroup(w, r, func(grp *model.Group, actor string, nowMs int64) (policy.Outcome, int, error) {
-		out, err := policy.RequestGroupKillSwitch(s.state, grp, req.DurationMinutes, allowEss, req.SuspendNonEssential, req.Reason, actor, nowMs)
+		out, err := policy.RequestGroupKillSwitch(s.state, grp, req.DurationMinutes, blockNet, allowEss, req.SuspendNonEssential, req.Reason, actor, nowMs)
 		return out, http.StatusBadRequest, err
 	})
 }

@@ -44,7 +44,7 @@ netlock/server/
     │   └── policy_test.go
     ├── store/                  # Storage HAL interface + Atomic JSON implementation
     │   ├── store.go            # Store interface (LoadConfig, LoadState, SaveState, AppendAudit, ReadAuditTail)
-    │   ├── json_store.go       # sync.RWMutex + fsync + os.Rename atomic state.json + O_APPEND audit.jsonl
+    │   ├── json_store.go       # sync.RWMutex + fsync + .bak recovery + 5 MB audit rotation & gzip archive
     │   └── store_test.go
     ├── auth/                   # Network, token & Tailscale identity enforcement
     │   ├── auth.go             # Tailnet/loopback check, subtle.ConstantTimeCompare, trustedAdminNodes via tailscaled Unix socket whois, Option C ActorLabel
@@ -52,14 +52,18 @@ netlock/server/
     ├── api/                    # stdlib net/http router & handlers (Go 1.22+ method/path patterns)
     │   ├── server.go           # Dual-listener HTTP server, graceful SIGINT/SIGTERM shutdown, 1-min maturation tick
     │   ├── device_handlers.go  # GET /v2/device/policy, POST /v2/device/heartbeat (incl. installedApps catalog)
-    │   ├── admin_handlers.go   # /v2/admin/* endpoints for CLI & web dashboard (incl. suspended-apps & kill-switch)
+    │   ├── admin_handlers.go   # /v2/admin/* endpoints for CLI & web dashboard (incl. activeKillSwitchModes)
     │   ├── hub_handlers.go     # Tighten-only Hub Class A facade (/hub/manifest, /hub/state, /hub/command)
     │   └── api_test.go
     ├── cli/                    # `netlock ctl` HTTP client (localhost or Tailscale + Admin Bearer token)
     │   ├── client.go
-    │   ├── cli.go
+    │   ├── cli.go              # Entrypoint & status/device/pending/audit commands (uses policy.KillSwitchMode)
+    │   ├── cli_group.go        # group list/create/show/delete
+    │   ├── cli_policy.go       # delay/hardening/dns/lan/lock commands
+    │   ├── cli_schedule.go     # schedule list/add/edit/enable/disable/delete
+    │   ├── cli_apps.go         # restricted/suspended list/add/remove/replace
     │   └── cli_test.go
-    └── web/                    # `//go:embed static/*` dashboard served standalone + exported as ES module for Hub
+    └── web/                    # `//go:embed static/*` dashboard (8 flat ES modules: state, dom, api, modals, view-controls, view-workspace, view-groups, app)
 ```
 
 ---
@@ -76,7 +80,7 @@ All runtime state lives outside the Git repo under `~/.local/share/netlock` (`ch
    - `trustedAdminNodes`: optional list of Tailscale node names (e.g. `["idea-s3"]`) authorized for passwordless Tailnet admin access via `/run/tailscale/tailscaled.sock` `whois`.
 2. **`state.json`** (`0600`, `schemaVersion: 2`):
    - Guarded in memory by `sync.RWMutex`.
-   - Persisted atomically via write to `state.json.tmp` → `fsync()` → `os.Rename()` → `state.json`.
+   - Persisted atomically via write to `state.json.tmp` → `fsync()` → snapshot previous valid file to `state.json.bak` → `os.Rename()` → `state.json`. `LoadConfig` and `LoadState` automatically recover from `.bak` if the primary file fails to parse (returning the original error if `.bak` is missing or corrupt).
    - Top-level structure:
      - `schemaVersion`: `2`
      - `revision`: global monotonic `int64`
@@ -87,8 +91,8 @@ All runtime state lives outside the Git repo under `~/.local/share/netlock` (`ch
          - `schedules`: `map[scheduleId]Schedule` (`startMin`, `endMin`, `updatedAtMs`, `allowEssentialApps: bool`, `suspendNonEssential: bool`, `expiresAtMs: int64` in `1..90` days, default `30` days, etc.)
          - `hardening`: `Hardening` (`lockVpn` defaults to `false`)
          - `dns`: `DnsConfig`
-         - `allowedPackages`: `[]string`
-         - `suspendedPackages`: `[]string` (normalized to `[]`, never `null`)
+         - `allowedPackages` → replaced by `restrictedPackages`: `[]string` (normalized to `[]`, lock-time subtraction from device-local Essential internet allowlist)
+         - `suspendedPackages`: `[]string` (normalized to `[]`, never `null`; lock-time extra apps suspended only during active `Suspend`/`Focus` windows)
          - `remoteKillSwitch`: `RemoteKillSwitch` (`id`, `issuedAtMs`, `expiresAtMs`, `allowEssentialApps`, `suspendNonEssential`, `reason`)
          - `allowLan`: `bool` (LAN opt-in, defaults to `false`)
        - `pendingQueue`: ordered `[]PendingChange` (`createdAtMs`, `startedAtMs`, `effectiveAtMs`, `action: PendingAction`)
@@ -97,6 +101,8 @@ All runtime state lives outside the Git repo under `~/.local/share/netlock` (`ch
 3. **`audit.jsonl`** (`0600`, `O_APPEND`):
    - Append-only JSON Lines log, one record per state mutation or queue event:
      `{"timestampMs": ..., "actor": "cli@localhost", "groupId": "phones", "action": "...", "outcome": "applied|queued|cancelled", "detail": "..."}`
+   - Rotates automatically at `5 MB` (keeping `.1` and `.2` hot); the oldest `.2` segment is gzipped atomically to `<archiveDir>/audit/netlock-audit-<UTC>.jsonl.gz` (configured via `--archive-dir`, default `/mnt/data/archive/netlock/audit/`, falling back to `<dataDir>/audit-archive/` if `/mnt/data/archive` is unavailable).
+   - Scheduled snapshots via `./dev.sh backup` write to `/mnt/data/backup/netlock/` (`0600`), keep the newest `14`, and move older archives to `/mnt/data/archive/netlock/backups/`.
 
 ### Storage HAL Interface
 `internal/store/store.go` defines a minimal `Store` interface (`LoadConfig`, `LoadState`, `SaveState`, `AppendAudit`, `ReadAuditTail`) so business logic never touches files directly and tests can run against in-memory or temp-dir stores (leaving a clean seam if SQLite is ever needed later).
@@ -133,20 +139,20 @@ All policy classification and evaluation functions are pure (zero I/O) with an e
 ### Tightening vs. Loosening Rules
 - **Immediate (tightening):**
   - Increase `delayMinutes`
-  - Add, enable, or expand a `Schedule` (10,080-minute weekly coverage superset), tighten `allowEssentialApps` (`true -> false`), enable `suspendNonEssential` (`false -> true`), extend `expiresAtMs`, reactivate an expired schedule (refreshes `expiresAtMs` to `+30d`), add `blockedPackages`, or enable `blockAllInternet`
+  - Add, enable, or expand a `Schedule` (10,080-minute weekly coverage superset), tighten `allowEssentialApps` (`true -> false` when `blockAllInternet` is true), enable `suspendNonEssential` (`false -> true`), extend `expiresAtMs`, reactivate an expired schedule (refreshes `expiresAtMs` to `+30d`), add `blockedPackages`, or enable `blockAllInternet`
   - Enable any `Hardening` flag
   - Tighten `DnsConfig` (`OFF -> SYSTEM_DEFAULT/LOCKED_HOST`, `SYSTEM_DEFAULT -> LOCKED_HOST`)
-  - Remove packages from `allowedPackages`
-  - Add packages to `suspendedPackages` (immediate OS-level freeze)
+  - Add packages to `restrictedPackages` (immediate lock-time internet block override)
+  - Add packages to `suspendedPackages` (immediate addition to lock-time suspend override list)
   - Engage, extend, or tighten `remoteKillSwitch` (longer `expiresAtMs`, `allowEssentialApps: true -> false`, `suspendNonEssential: false -> true`)
   - Disable `allowLan` (`true -> false`)
   - Create a group, or assign a device to a group whose policy is equal or stricter across every dimension
 - **Delay-Gated (loosening → queued):**
   - Decrease `delayMinutes`
-  - Disable, delete, or narrow a `Schedule`, set `allowEssentialApps` (`false -> true`), disable `suspendNonEssential` (`true -> false`), shorten `expiresAtMs`, remove `blockedPackages`, or disable `blockAllInternet`
+  - Disable, delete, or narrow a `Schedule`, set `allowEssentialApps` (`false -> true` when `blockAllInternet` is true), disable `suspendNonEssential` (`true -> false`), shorten `expiresAtMs`, remove `blockedPackages`, or disable `blockAllInternet`
   - Disable any `Hardening` flag
   - Loosen `DnsConfig` (`LOCKED_HOST -> SYSTEM_DEFAULT/OFF`, `SYSTEM_DEFAULT -> OFF`, or changing `LOCKED_HOST` hostname)
-  - Add packages to `allowedPackages`
+  - Remove packages from `restrictedPackages` (`loosen_restricted_apps`)
   - Remove packages from `suspendedPackages` (`loosen_suspended_apps`)
   - Enable `allowLan` (`false -> true`)
   - Move a device to a group where **any** policy dimension is looser than its current group (queued in the **old group's** FIFO pending queue as `loosen_device_group`)
@@ -175,7 +181,7 @@ All policy classification and evaluation functions are pure (zero I/O) with an e
 - `loosen_schedule`
 - `loosen_hardening`
 - `loosen_dns`
-- `loosen_allowed_apps`
+- `loosen_restricted_apps`
 - `loosen_suspended_apps`
 - `loosen_lan`
 - `loosen_device_group`
@@ -208,21 +214,21 @@ All policy classification and evaluation functions are pure (zero I/O) with an e
 | **Health** | `GET /health` | Server time (`serverTimeMs`), global `revision`, ok status |
 | **Device** | `GET /v2/device/policy?deviceId=...&deviceName=...&appVersion=...` | Auto-register if new (`default`), mature FIFO queue, update heartbeat, return assigned group policy snapshot + revision |
 | **Device** | `POST /v2/device/heartbeat` | Record `lastSeenMs`, optional `lastPulledRevision` (`*int64`), `appVersion`, and optional `installedApps` launchable app catalog |
-| **Admin** | `GET /v2/admin/status` | Full overview (groups, devices incl. `installedApps`, pending queues, `serverTimeMs`, `revision`) |
+| **Admin** | `GET /v2/admin/status` | Full overview (groups, devices incl. `installedApps`, pending queues, `activeKillSwitchModes`, `serverTimeMs`, `revision`) |
 | **Admin** | `GET /v2/admin/groups`, `POST /v2/admin/groups` | List groups; create group (`"all"` reserved; optional `cloneFrom`) |
 | **Admin** | `GET /v2/admin/groups/{id}`, `DELETE /v2/admin/groups/{id}` | Inspect group; delete custom empty group |
 | **Admin** | `PUT/DELETE /v2/admin/groups/{id}/schedules/{sid}`, `POST .../enable`, `POST .../disable` | Add/edit/enable/disable/delete `Schedule` (classified tighten vs loosen) |
 | **Admin** | `PUT /v2/admin/groups/{id}/delay` | Set group `delayMinutes` |
 | **Admin** | `PUT /v2/admin/groups/{id}/hardening` | Update group `Hardening` |
 | **Admin** | `PUT /v2/admin/groups/{id}/dns` | Update group `DnsConfig` |
-| **Admin** | `PUT /v2/admin/groups/{id}/apps` | Replace/add/remove `allowedPackages` |
-| **Admin** | `PUT /v2/admin/groups/{id}/suspended-apps` | Replace/add/remove `suspendedPackages` (add immediate, remove delay-gated) |
+| **Admin** | `PUT /v2/admin/groups/{id}/restricted-apps` | Replace/add/remove `restrictedPackages` (add immediate, remove delay-gated) |
+| **Admin** | `PUT /v2/admin/groups/{id}/suspended-apps` | Replace/add/remove lock-time `suspendedPackages` (add immediate, remove delay-gated) |
 | **Admin** | `POST /v2/admin/groups/{id}/kill-switch` | Engage, extend, or tighten group `remoteKillSwitch` (`1..43200` min) |
 | **Admin** | `PUT /v2/admin/groups/{id}/lan` | Set group `allowLan` |
 | **Admin** | `GET /v2/admin/groups/{id}/pending`, `DELETE /v2/admin/groups/{id}/pending/{pid}` | Inspect or cancel a FIFO pending item |
 | **Admin** | `GET /v2/admin/devices`, `PUT /v2/admin/devices/{dev}/group` | List devices; assign/move device group (anti-bypass checked) |
 | **Admin** | `GET /v2/admin/audit` | Tail recent `audit.jsonl` entries (filterable by `group` / `limit`) |
-| **Hub Facade** | `GET /hub/manifest`, `GET /hub/state`, `POST /hub/command` | Read-only overview metrics + `hidden` tighten-only actions at `all.*` and `<groupId>.*`: `lock`, `focus`, `suspend`, `restrict` (no loosening allowed) |
+| **Hub Facade** | `GET /hub/manifest`, `GET /hub/state`, `POST /hub/command` | Read-only overview metrics (incl. `suspend_active`) + `hidden` tighten-only actions at `all.*` and `<groupId>.*`: `lock`, `focus`, `blackout`, `freeze`, `suspend`, `restrict` (no loosening allowed; app options fall back globally for empty groups) |
 
 ---
 
@@ -230,25 +236,26 @@ All policy classification and evaluation functions are pure (zero I/O) with an e
 
 Defaults to `http://127.0.0.1:8765` on Fedora; accepts global `--server` (`NETLOCK_SERVER`), `--token` (`NETLOCK_ADMIN_TOKEN`), and `--json` (raw JSON output). `--group` defaults to `"default"` across all group-scoped commands.
 
-- `netlock ctl status` *(includes `frozen=<N>` and active `lock=` / `focus=` countdown)*
+- `netlock ctl status` *(includes `restricted=<N>  suspended=<N>` and active `lock=` / `focus=` / `blackout=` / `freeze=` countdown)*
 - `netlock ctl group list | create <id> [--name ...] [--tz ...] [--clone-from <group>] | show <id> | delete <id>`
 - `netlock ctl device list | assign <deviceId-or-name> <groupId>`
-- `netlock ctl schedule list|add|edit|set|enable|disable|delete [--group default] [--suspend-others] [--expires-days <1..90>] ...` (`--expires-days` defaults to `30`; `add`/`set` create/replace full schedules, while `edit` performs a partial fetch-and-patch overriding only explicitly passed flags, matching `hardening set`)
+- `netlock ctl schedule list|add|edit|enable|disable|delete [--group default] [--suspend-others] [--expires-days <1..90>] ...` (`--expires-days` defaults to `30`; `add` creates/replaces a full schedule, while `edit` performs a partial fetch-and-patch overriding only explicitly passed flags, matching `hardening set`)
 - `netlock ctl delay set <minutes> [--group default]`
 - `netlock ctl hardening set [--group default] [--lock-vpn=...] [--lock-dns=...] ...` (partial update — fetches current group first and only overrides flags explicitly passed)
 - `netlock ctl dns set [--group default] --mode <SYSTEM_DEFAULT|OFF|LOCKED_HOST> [--host ...]`
-- `netlock ctl apps list|add|remove|replace [--group default] <pkg...>`
+- `netlock ctl restricted list|add|remove|replace [--group default] [pkg...]` *(add immediate; remove queued behind delay)*
 - `netlock ctl suspended list|add|remove|replace [--group default] [pkg...]` *(add immediate; remove queued behind delay)*
-- `netlock ctl lock <minutes> [--group default] [--focus] [--no-essential] [--reason "..."]` *(engage, extend, or one-way tighten remote Kill Switch)*
+- `netlock ctl lock <minutes> [--group default] [--focus|--freeze] [--no-essential] [--reason "..."]` *(engage, extend, or one-way tighten remote Kill Switch; `--freeze` suspends apps while keeping internet on)*
 - `netlock ctl lan set <on|off> [--group default]`
 - `netlock ctl pending list|cancel <pendingId> [--group default]`
 - `netlock ctl audit [--tail 20] [--group <id>]`
 
 ### Web Dashboard (`server/internal/web/static/`)
 - Runs standalone on `127.0.0.1:8765` (or Tailscale with session login) and exports `mount(container, { apiBase, embedded, toast })` / `unmount()` for seamless native embedding inside Hub.
-- Fluid responsive layout (mobile 5-tab bar; desktop 2–3 columns with Groups rail, Kill Switch / Essential / Frozen / Locks / Private DNS cards, and `Schedules | Queue | Devices | Audit` workspace).
-- **Kill Switch card:** Shows live `data-countdown-ms` timer when active (formatted `Xd HH:MM:SS` for ≥24h), duration presets (`15m`, `30m`, `1h`, `2h`, `4h` + custom `1..43200m`), `Lock` / `Focus` mode pills, and `Essential` toggle (one-way locked off once tightened).
-- **Frozen Apps & Essential modals:** Enriched with friendly app labels and `<datalist>` autocomplete sourced from `device.installedApps` reported on Android heartbeats.
+- Structured as 8 flat ES modules directly in `static/` (`state.js`, `dom.js`, `api.js`, `modals.js`, `view-controls.js`, `view-workspace.js`, `view-groups.js`, `app.js`) so `web.go` needs no nested-path routing changes.
+- Fluid responsive layout (mobile 5-tab bar; desktop 2–3 columns with Groups rail, Kill Switch / Restricted / Suspend / Locks / Private DNS cards, and `Schedules | Queue | Devices | Audit` workspace).
+- **Kill Switch card:** Shows live `data-countdown-ms` timer when active (formatted `Xd HH:MM:SS` for ≥24h), reads server-computed `activeKillSwitchModes[groupId]` from `/v2/admin/status` (with local fallback), duration presets (`15m`, `30m`, `1h`, `2h`, `4h` + custom `1..43200m`), `Lock` / `Focus` / `Freeze` mode pills, and `Essential` toggle (one-way tightened once active).
+- **Restricted & Suspend modals:** Enriched with friendly app labels and `<datalist>` autocomplete sourced from `device.installedApps` reported on Android heartbeats, with per-item `×` removal and a `Clear` button (all removals queue behind group delay).
 
 ---
 
@@ -259,7 +266,7 @@ Defaults to `http://127.0.0.1:8765` on Fedora; accepts global `--server` (`NETLO
 3. Ensure `~/.local/share/netlock` exists (`chmod 700`); `netlock serve` initializes fresh `config.json` and `state.json` automatically on first run (keeping `~/netlock-sync/data/` intact as legacy backup).
 4. Update `~/.config/systemd/user/netlock-sync.service` to invoke `netlock serve --data-dir %h/.local/share/netlock --listen-local 127.0.0.1:8765 --listen-tailscale 100.106.217.111:8765`.
 5. Update `.git/hooks/post-merge` to rebuild the Go binary and restart `netlock-sync.service` on merge.
-6. Verify `/health`, `netlock ctl status`, and Android `v1.1` `/v2/device/*` sync with `s23`/`s9`.
+6. Verify `/health`, `netlock ctl status`, and Android `v2.2.0` `/v2/device/*` sync with `s23`/`s9`.
 
 ---
 
@@ -282,5 +289,5 @@ Defaults to `http://127.0.0.1:8765` on Fedora; accepts global `--server` (`NETLO
 | Hard caps & schedule expiry (`v2.1.0`) | `delayMinutes` max `1440` (24h); `expiresAtMs` `1..90` days | Default schedule expiry `30d`; auto-disables on expiry, 1-step reactivate refreshes to `+30d` |
 | Opt-in app suspension (`v2.1.0`) | `Schedule.suspendNonEssential` (`default false`) | `false -> true` immediate; `true -> false` delay-gated |
 | Remote Kill Switch & Frozen Apps (`v2.2.0`) | Group-scoped `remoteKillSwitch` & `suspendedPackages` | Merged monotonically onto synced devices; no per-device targeting (`"all"` reserved for Hub broadcast); `installedApps` reported on heartbeat for autocomplete |
-| Hub Class A facade (`v2.2.0`) | `/hub/{manifest,state,command}` (tighten-only) | Exposes `all.*` and `<groupId>.*` (`lock`, `focus`, `suspend`, `restrict`); no loosening from automations |
+| Hub Class A facade (`v2.2.0`) | `/hub/{manifest,state,command}` (tighten-only) | Exposes `suspend_active` metric plus `all.*` and `<groupId>.*` (`lock`, `focus`, `blackout`, `freeze`, `suspend`, `restrict`); no loosening from automations |
 | Essential app dependencies & `NotificationListener` | Dropped | Keeping `com.google.android.gms` blackholed eliminates shared-GMS FCM push leaks with zero extra schema/services; Blind Focus deferred to Optional Extras |

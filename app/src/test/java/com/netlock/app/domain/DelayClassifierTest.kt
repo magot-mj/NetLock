@@ -585,4 +585,52 @@ class DelayClassifierTest {
         assertEquals(PendingStatus.ACTIVE, lateDis.change.status)
         assertEquals(lateClock.epochMs + 60 * 60_000L, lateDis.change.effectiveAtMs)
     }
+
+    @Test
+    fun `freeze kill switch rejects no-op, preserves internet on extend, and tightens one-way to lock or blackout`() {
+        val noOp = DelayClassifier.engageOrExtendKillSwitch(
+            policy = NetLockPolicy(),
+            durationMs = 30 * 60_000L,
+            isExtension = false,
+            clock = clock,
+            blockAllInternet = false,
+            suspendNonEssential = false
+        )
+        assertTrue(noOp is MutationOutcome.Rejected)
+
+        val freeze = DelayClassifier.engageOrExtendKillSwitch(
+            policy = NetLockPolicy(),
+            durationMs = 30 * 60_000L,
+            isExtension = false,
+            clock = clock,
+            blockAllInternet = false,
+            allowEssentialApps = false,
+            suspendNonEssential = true
+        ) as MutationOutcome.AppliedImmediately
+        assertFalse(freeze.policy.killSwitch!!.blockAllInternet)
+        assertTrue(freeze.policy.killSwitch!!.allowEssentialApps)
+        assertTrue(freeze.policy.killSwitch!!.suspendNonEssential)
+
+        // Disable essential must reject while internet is not blocked.
+        assertTrue(DelayClassifier.tightenKillSwitchDisableEssentialApps(freeze.policy) is MutationOutcome.Rejected)
+
+        // Extending active Freeze preserves blockAllInternet=false.
+        val extended = DelayClassifier.engageOrExtendKillSwitch(
+            policy = freeze.policy,
+            durationMs = 15 * 60_000L,
+            isExtension = true,
+            clock = clock
+        ) as MutationOutcome.AppliedImmediately
+        assertFalse(extended.policy.killSwitch!!.blockAllInternet)
+        assertTrue(extended.policy.killSwitch!!.suspendNonEssential)
+        assertEquals(45 * 60_000L, extended.policy.killSwitch!!.durationMs)
+
+        // One-way tighten to block internet allows disabling essential afterward.
+        val blocked = DelayClassifier.tightenKillSwitchBlockInternet(extended.policy) as MutationOutcome.AppliedImmediately
+        assertTrue(blocked.policy.killSwitch!!.blockAllInternet)
+        assertTrue(blocked.policy.killSwitch!!.suspendNonEssential)
+
+        val blackout = DelayClassifier.tightenKillSwitchDisableEssentialApps(blocked.policy) as MutationOutcome.AppliedImmediately
+        assertFalse(blackout.policy.killSwitch!!.allowEssentialApps)
+    }
 }

@@ -6,7 +6,6 @@ import android.app.Application
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
-import android.os.Build
 import android.os.PowerManager
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
@@ -179,12 +178,7 @@ class NetLockViewModel(application: Application) : AndroidViewModel(application)
             val apps = withContext(Dispatchers.IO) {
                 val pm = appContext.packageManager
                 val protected = ProtectedPackages.getProtectedSet(appContext)
-                val installed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0L))
-                } else {
-                    @Suppress("DEPRECATION")
-                    pm.getInstalledApplications(0)
-                }
+                val installed = pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0L))
                 installed
                     .asSequence()
                     .filter { info ->
@@ -207,7 +201,8 @@ class NetLockViewModel(application: Application) : AndroidViewModel(application)
     fun engageKillSwitch(
         durationMinutes: Int,
         allowEssentialApps: Boolean = true,
-        suspendNonEssential: Boolean = false
+        suspendNonEssential: Boolean = false,
+        blockAllInternet: Boolean = true
     ) {
         val durationMs = durationMinutes.toLong() * 60_000L
         applyMutation { policy, clock ->
@@ -217,7 +212,8 @@ class NetLockViewModel(application: Application) : AndroidViewModel(application)
                 isExtension = false,
                 clock = clock,
                 allowEssentialApps = allowEssentialApps,
-                suspendNonEssential = suspendNonEssential
+                suspendNonEssential = suspendNonEssential,
+                blockAllInternet = blockAllInternet
             )
         }
     }
@@ -231,6 +227,12 @@ class NetLockViewModel(application: Application) : AndroidViewModel(application)
                 isExtension = true,
                 clock = clock
             )
+        }
+    }
+
+    fun tightenKillSwitchBlockInternet() {
+        applyMutation { policy, _ ->
+            DelayClassifier.tightenKillSwitchBlockInternet(policy)
         }
     }
 
@@ -495,19 +497,11 @@ class NetLockViewModel(application: Application) : AndroidViewModel(application)
         val am = appContext.getSystemService(Context.ALARM_SERVICE) as AlarmManager
 
         val ignoringBattery = pm.isIgnoringBatteryOptimizations(appContext.packageName)
-        val exactAlarms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            am.canScheduleExactAlarms()
-        } else {
-            true
-        }
-        val notifications = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            ContextCompat.checkSelfPermission(
-                appContext,
-                Manifest.permission.POST_NOTIFICATIONS
-            ) == PackageManager.PERMISSION_GRANTED
-        } else {
-            true
-        }
+        val exactAlarms = am.canScheduleExactAlarms()
+        val notifications = ContextCompat.checkSelfPermission(
+            appContext,
+            Manifest.permission.POST_NOTIFICATIONS
+        ) == PackageManager.PERMISSION_GRANTED
 
         return OneUiDiagnostics(
             isDeviceOwner = dpc.isDeviceOwner(),

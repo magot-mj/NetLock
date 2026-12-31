@@ -106,6 +106,7 @@
         { "name": "id", "type": "string", "ktDefault": "\"\"" },
         { "name": "issuedAtMs", "type": "int64", "ktDefault": "0L" },
         { "name": "expiresAtMs", "type": "int64", "ktDefault": "0L" },
+        { "name": "blockAllInternet", "type": "bool", "ktDefault": "true" },
         { "name": "allowEssentialApps", "type": "bool", "ktDefault": "true" },
         { "name": "suspendNonEssential", "type": "bool", "ktDefault": "false" },
         { "name": "reason", "type": "string", "ktDefault": "\"Remote Kill Switch\"" }
@@ -118,7 +119,7 @@
         { "name": "schedules", "type": "map<string,Schedule>", "ktDefault": "emptyMap()" },
         { "name": "hardening", "type": "Hardening", "ktDefault": "Hardening()" },
         { "name": "dns", "type": "DnsConfig", "ktDefault": "DnsConfig()" },
-        { "name": "allowedPackages", "type": "set<string>", "ktDefault": "emptySet()" },
+        { "name": "restrictedPackages", "type": "set<string>", "ktDefault": "emptySet()" },
         { "name": "suspendedPackages", "type": "set<string>", "ktDefault": "emptySet()" },
         { "name": "remoteKillSwitch", "type": "RemoteKillSwitch", "ktDefault": "RemoteKillSwitch()" },
         { "name": "allowLan", "type": "bool", "ktDefault": "false" }

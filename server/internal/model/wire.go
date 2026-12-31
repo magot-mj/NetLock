@@ -24,10 +24,11 @@ type DeviceHeartbeatRequest struct {
 }
 
 type AdminStatusResponse struct {
-	ServerTimeMs int64              `json:"serverTimeMs"`
-	Revision     int64              `json:"revision"`
-	Groups       map[string]*Group  `json:"groups"`
-	Devices      map[string]*Device `json:"devices"`
+	ServerTimeMs          int64              `json:"serverTimeMs"`
+	Revision              int64              `json:"revision"`
+	Groups                map[string]*Group  `json:"groups"`
+	Devices               map[string]*Device `json:"devices"`
+	ActiveKillSwitchModes map[string]string  `json:"activeKillSwitchModes,omitempty"`
 }
 
 type MutationResult struct {
@@ -59,6 +60,7 @@ type SetLanRequest struct {
 
 type SetKillSwitchRequest struct {
 	DurationMinutes     int    `json:"durationMinutes"`
+	BlockAllInternet    *bool  `json:"blockAllInternet,omitempty"`
 	AllowEssentialApps  *bool  `json:"allowEssentialApps,omitempty"`
 	SuspendNonEssential bool   `json:"suspendNonEssential,omitempty"`
 	Reason              string `json:"reason,omitempty"`

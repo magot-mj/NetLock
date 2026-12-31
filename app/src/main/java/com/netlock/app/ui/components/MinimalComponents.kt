@@ -18,6 +18,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -111,6 +112,92 @@ fun TogglePill(
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis
             )
+        }
+    }
+}
+
+enum class LockMode { LOCK, FOCUS, FREEZE }
+
+fun lockModeFrom(blockAllInternet: Boolean, suspendNonEssential: Boolean): LockMode = when {
+    !blockAllInternet && suspendNonEssential -> LockMode.FREEZE
+    blockAllInternet && suspendNonEssential -> LockMode.FOCUS
+    else -> LockMode.LOCK
+}
+
+fun lockModeActionLabel(mode: LockMode, allowEssentialApps: Boolean): String = when (mode) {
+    LockMode.LOCK -> "Lock"
+    LockMode.FREEZE -> "Freeze"
+    LockMode.FOCUS -> if (allowEssentialApps) "Focus" else "Blackout"
+}
+
+@Composable
+fun LockModeSelector(
+    selectedMode: LockMode,
+    allowEssentialApps: Boolean,
+    onSelectMode: (LockMode) -> Unit,
+    onToggleEssential: () -> Unit,
+    lockEnabled: Boolean = true,
+    focusEnabled: Boolean = true,
+    freezeEnabled: Boolean = true,
+    essentialEnabled: Boolean = true,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            TogglePill(
+                label = "Lock",
+                selected = selectedMode == LockMode.LOCK,
+                enabled = lockEnabled,
+                onClick = { onSelectMode(LockMode.LOCK) },
+                modifier = Modifier.weight(1f)
+            )
+            TogglePill(
+                label = "Focus",
+                selected = selectedMode == LockMode.FOCUS,
+                enabled = focusEnabled,
+                onClick = { onSelectMode(LockMode.FOCUS) },
+                modifier = Modifier.weight(1f)
+            )
+            TogglePill(
+                label = "Freeze",
+                selected = selectedMode == LockMode.FREEZE,
+                enabled = freezeEnabled,
+                onClick = { onSelectMode(LockMode.FREEZE) },
+                modifier = Modifier.weight(1f)
+            )
+        }
+        if (selectedMode != LockMode.FREEZE) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Essential",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = if (essentialEnabled) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
+                Switch(
+                    checked = allowEssentialApps,
+                    enabled = essentialEnabled,
+                    onCheckedChange = { next ->
+                        if (next != allowEssentialApps) onToggleEssential()
+                    }
+                )
+            }
         }
     }
 }

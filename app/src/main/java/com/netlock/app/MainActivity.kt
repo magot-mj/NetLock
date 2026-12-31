@@ -143,6 +143,7 @@ private fun NetLockRoot(viewModel: NetLockViewModel) {
                 uiState = uiState,
                 onEngageKillSwitch = viewModel::engageKillSwitch,
                 onExtendKillSwitch = viewModel::extendKillSwitch,
+                onTightenBlockInternet = viewModel::tightenKillSwitchBlockInternet,
                 onTightenDisableEssential = viewModel::tightenKillSwitchDisableEssentialApps,
                 onTightenSuspendNonEssential = viewModel::tightenKillSwitchSuspendNonEssential,
                 onRefreshStatus = viewModel::refreshStatus,

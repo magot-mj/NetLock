@@ -488,7 +488,8 @@ class PolicyEvaluatorTest {
         )
         val strictEval = PolicyEvaluator.evaluate(strictInternet, clock)
         assertEquals(emptySet<String>(), strictEval.effectiveAllowedInternetPackages)
-        assertEquals(emptySet<String>(), strictEval.effectiveEssentialPackages)
+        // allowEssentialApps is internet-only: Essential apps remain exempt from NON_ESSENTIAL suspension.
+        assertEquals(essentials, strictEval.effectiveEssentialPackages)
 
         val suspendOnly = NetLockPolicy(
             allowedPackages = essentials,
@@ -536,7 +537,7 @@ class PolicyEvaluatorTest {
             allowLan = false,
             hardening = Hardening(lockVpn = false, blockDebugging = false),
             dns = DnsConfig(DnsMode.OFF),
-            allowedPackages = setOf("com.local.app"),
+            allowedPackages = setOf("com.local.app", "com.blocked.by.group"),
             groupSnapshot = GroupSnapshot(
                 groupId = "phones",
                 groupName = "Phones",
@@ -548,7 +549,7 @@ class PolicyEvaluatorTest {
                     schedules = mapOf("bed" to groupBed),
                     hardening = Hardening(lockVpn = false, blockDebugging = true),
                     dns = DnsConfig(DnsMode.LOCKED_HOST, "dns.quad9.net"),
-                    allowedPackages = setOf("com.group.app"),
+                    restrictedPackages = setOf("com.blocked.by.group"),
                     allowLan = true
                 )
             )
@@ -562,7 +563,8 @@ class PolicyEvaluatorTest {
         assertTrue(eval.effectiveHardening.blockDebugging)
         assertEquals(DnsConfig(DnsMode.LOCKED_HOST, "dns.quad9.net"), eval.effectiveDns)
         assertTrue(eval.effectiveAllowLan)
-        assertEquals(setOf("com.local.app", "com.group.app"), eval.effectiveAllowedInternetPackages)
+        assertEquals(setOf("com.local.app"), eval.effectiveAllowedInternetPackages)
+        assertEquals(setOf("com.local.app", "com.blocked.by.group"), eval.effectiveEssentialPackages)
     }
 
     @Test
@@ -690,9 +692,14 @@ class PolicyEvaluatorTest {
     }
 
     @Test
-    fun `group suspendedPackages are always included in desiredSuspendedPackages even with no active schedule`() {
-        val t0 = zdt(2026, 12, 15, 12, 0).toInstant().toEpochMilli()
-        val policy = NetLockPolicy(
+    fun `group suspendedPackages apply only during active suspend locks and group schedule honors device SuspendMode`() {
+        val t0 = zdt(2026, 12, 15, 12, 0).toInstant().toEpochMilli() // Tuesday 12:00 UTC
+        val clock = ClockSnapshot(t0, 10_000L, 1, utc)
+
+        // Unlocked: group suspendedPackages must NOT freeze apps 24/7.
+        val unlockedPolicy = NetLockPolicy(
+            suspendMode = SuspendMode.CUSTOM,
+            suspendedPackages = setOf("com.local"),
             groupSnapshot = GroupSnapshot(
                 groupId = "default",
                 groupName = "Default",
@@ -701,8 +708,97 @@ class PolicyEvaluatorTest {
                 )
             )
         )
-        val eval = PolicyEvaluator.evaluate(policy, ClockSnapshot(t0, 10_000L, 1, utc))
+        val unlockedEval = PolicyEvaluator.evaluate(unlockedPolicy, clock)
+        assertFalse(unlockedEval.blockAllInternet)
+        assertFalse(unlockedEval.suspendNonEssential)
+        assertFalse(unlockedEval.suspendAllUserApps)
+        assertEquals(emptySet<String>(), unlockedEval.desiredSuspendedPackages)
+
+        // Active group schedule with suspendNonEssential=true honors CUSTOM, NON_ESSENTIAL, and ALL.
+        val groupSched = Schedule(
+            id = "focus",
+            name = "Focus",
+            enabled = true,
+            daysOfWeek = setOf(2), // Tuesday
+            startMin = 10 * 60,
+            endMin = 14 * 60,
+            blockAllInternet = true,
+            allowEssentialApps = false,
+            suspendNonEssential = true
+        )
+        val activeGroupSnapshot = GroupSnapshot(
+            groupId = "default",
+            groupName = "Default",
+            timezone = "UTC",
+            policy = GroupPolicy(
+                schedules = mapOf("focus" to groupSched),
+                suspendedPackages = setOf("com.video"),
+                restrictedPackages = setOf("com.maps")
+            )
+        )
+
+        val customActive = PolicyEvaluator.evaluate(
+            unlockedPolicy.copy(
+                allowedPackages = setOf("com.maps", "com.notes"),
+                suspendMode = SuspendMode.CUSTOM,
+                suspendedPackages = setOf("com.local"),
+                groupSnapshot = activeGroupSnapshot
+            ),
+            clock
+        )
+        assertFalse(customActive.suspendNonEssential)
+        assertFalse(customActive.suspendAllUserApps)
+        assertEquals(setOf("com.local", "com.video"), customActive.desiredSuspendedPackages)
+        // allowEssentialApps=false denies internet without stripping Essential suspension exemption.
+        assertEquals(emptySet<String>(), customActive.effectiveAllowedInternetPackages)
+        assertEquals(setOf("com.maps", "com.notes"), customActive.effectiveEssentialPackages)
+
+        val nonEssActive = PolicyEvaluator.evaluate(
+            unlockedPolicy.copy(suspendMode = SuspendMode.NON_ESSENTIAL, groupSnapshot = activeGroupSnapshot),
+            clock
+        )
+        assertTrue(nonEssActive.suspendNonEssential)
+        assertFalse(nonEssActive.suspendAllUserApps)
+        assertEquals(setOf("com.video"), nonEssActive.desiredSuspendedPackages)
+
+        val allActive = PolicyEvaluator.evaluate(
+            unlockedPolicy.copy(suspendMode = SuspendMode.ALL, groupSnapshot = activeGroupSnapshot),
+            clock
+        )
+        assertFalse(allActive.suspendNonEssential)
+        assertTrue(allActive.suspendAllUserApps)
+    }
+
+    @Test
+    fun `freeze kill switch suspends apps without blocking internet`() {
+        val t0 = zdt(2026, 12, 15, 12, 0).toInstant().toEpochMilli()
+        val clock = ClockSnapshot(t0, 10_000L, 1, utc)
+        val policy = NetLockPolicy(
+            suspendMode = SuspendMode.CUSTOM,
+            suspendedPackages = setOf("com.local"),
+            groupSnapshot = GroupSnapshot(
+                groupId = "default",
+                groupName = "Default",
+                policy = GroupPolicy(suspendedPackages = setOf("com.video"))
+            ),
+            killSwitch = KillSwitchState(
+                startedAtEpochMs = t0,
+                endsAtEpochMs = t0 + 30 * 60_000L,
+                durationMs = 30 * 60_000L,
+                startedAtElapsedMs = 10_000L,
+                bootCount = 1,
+                reason = "Freeze",
+                blockAllInternet = false,
+                allowEssentialApps = true,
+                suspendNonEssential = true
+            )
+        )
+
+        val eval = PolicyEvaluator.evaluate(policy, clock)
+        assertTrue(eval.killSwitchActive)
         assertFalse(eval.blockAllInternet)
-        assertEquals(setOf("com.video", "com.social"), eval.desiredSuspendedPackages)
+        assertNull(eval.internetBlockEndsAtEpochMs)
+        assertEquals(setOf("com.local", "com.video"), eval.desiredSuspendedPackages)
+        assertEquals(emptySet<String>(), eval.effectiveAllowedInternetPackages)
     }
 }
