@@ -13,21 +13,29 @@ import (
 type hubEnumOption struct {
 	Value string `json:"value"`
 	Label string `json:"label"`
+	Tone  string `json:"tone,omitempty"`
+}
+
+type hubVisibleWhen struct {
+	Entity string `json:"entity"`
+	Eq     any    `json:"eq,omitempty"`
+	Neq    any    `json:"neq,omitempty"`
 }
 
 type hubEntity struct {
-	Id         string          `json:"id"`
-	Label      string          `json:"label"`
-	Type       string          `json:"type"`
-	Access     string          `json:"access"`
-	Prominence string          `json:"prominence"`
-	Widget     string          `json:"widget,omitempty"`
-	Unit       string          `json:"unit,omitempty"`
-	Min        *float64        `json:"min,omitempty"`
-	Max        *float64        `json:"max,omitempty"`
-	Step       *float64        `json:"step,omitempty"`
-	Options    []hubEnumOption `json:"options,omitempty"`
-	PathLabels []string        `json:"pathLabels,omitempty"`
+	Id          string          `json:"id"`
+	Label       string          `json:"label"`
+	Type        string          `json:"type"`
+	Access      string          `json:"access"`
+	Prominence  string          `json:"prominence"`
+	Widget      string          `json:"widget,omitempty"`
+	Unit        string          `json:"unit,omitempty"`
+	Min         *float64        `json:"min,omitempty"`
+	Max         *float64        `json:"max,omitempty"`
+	Step        *float64        `json:"step,omitempty"`
+	Options     []hubEnumOption `json:"options,omitempty"`
+	VisibleWhen *hubVisibleWhen `json:"visibleWhen,omitempty"`
+	PathLabels  []string        `json:"pathLabels,omitempty"`
 }
 
 type hubManifest struct {
@@ -85,21 +93,53 @@ func buildScopeEntities(prefix string, pathPrefix []string, suspendOpts, restric
 	maxDur := f64Ptr(float64(model.MaxKillSwitchMinutes))
 	stepDur := f64Ptr(1)
 
-	makePath := func(leaf string) []string {
-		out := make([]string, len(pathPrefix)+1)
-		copy(out, pathPrefix)
-		out[len(pathPrefix)] = leaf
+	makePath := func(segments ...string) []string {
+		out := make([]string, 0, len(pathPrefix)+len(segments))
+		out = append(out, pathPrefix...)
+		out = append(out, segments...)
 		return out
 	}
 
-	return []hubEntity{
-		{Id: prefix + ".lock", Label: "Lock", Type: "number", Access: "wo", Prominence: "hidden", Unit: "min", Min: minDur, Max: maxDur, Step: stepDur, PathLabels: makePath("Lock")},
-		{Id: prefix + ".focus", Label: "Focus", Type: "number", Access: "wo", Prominence: "hidden", Unit: "min", Min: minDur, Max: maxDur, Step: stepDur, PathLabels: makePath("Focus")},
-		{Id: prefix + ".blackout", Label: "Blackout", Type: "number", Access: "wo", Prominence: "hidden", Unit: "min", Min: minDur, Max: maxDur, Step: stepDur, PathLabels: makePath("Blackout")},
-		{Id: prefix + ".freeze", Label: "Freeze", Type: "number", Access: "wo", Prominence: "hidden", Unit: "min", Min: minDur, Max: maxDur, Step: stepDur, PathLabels: makePath("Freeze")},
-		{Id: prefix + ".suspend", Label: "Suspend", Type: "string", Access: "wo", Prominence: "hidden", Options: suspendOpts, PathLabels: makePath("Suspend")},
-		{Id: prefix + ".restrict", Label: "Restrict", Type: "string", Access: "wo", Prominence: "hidden", Options: restrictOpts, PathLabels: makePath("Restrict")},
+	scopes := []struct {
+		seg   string
+		label string
+	}{
+		{"custom", "Custom"},
+		{"non_essential", "Non-essential"},
+		{"all", "All"},
 	}
+
+	out := []hubEntity{
+		{Id: prefix + ".lock", Label: "Lock", Type: "number", Access: "wo", Prominence: "hidden", Unit: "min", Min: minDur, Max: maxDur, Step: stepDur, PathLabels: makePath("Lock")},
+	}
+	for _, m := range []struct {
+		seg   string
+		label string
+	}{
+		{"focus", "Focus"},
+		{"blackout", "Blackout"},
+		{"freeze", "Freeze"},
+	} {
+		for _, sc := range scopes {
+			out = append(out, hubEntity{
+				Id:         prefix + "." + m.seg + "." + sc.seg,
+				Label:      sc.label,
+				Type:       "number",
+				Access:     "wo",
+				Prominence: "hidden",
+				Unit:       "min",
+				Min:        minDur,
+				Max:        maxDur,
+				Step:       stepDur,
+				PathLabels: makePath(m.label, sc.label),
+			})
+		}
+	}
+	out = append(out,
+		hubEntity{Id: prefix + ".suspend", Label: "Suspend", Type: "string", Access: "wo", Prominence: "hidden", Options: suspendOpts, PathLabels: makePath("Suspend")},
+		hubEntity{Id: prefix + ".restrict", Label: "Restrict", Type: "string", Access: "wo", Prominence: "hidden", Options: restrictOpts, PathLabels: makePath("Restrict")},
+	)
+	return out
 }
 
 func (s *Server) handleHubManifest(w http.ResponseWriter, _ *http.Request) {
@@ -205,13 +245,44 @@ func (s *Server) handleHubManifest(w http.ResponseWriter, _ *http.Request) {
 	allRestrictOpts := buildAppOptions(allRestrictPkgs, allLabels)
 
 	entities := []hubEntity{
-		{Id: "active_schedules", Label: "Active schedules", Type: "number", Access: "ro", Prominence: "header", Widget: "value"},
+		{
+			Id:         "mode",
+			Label:      "Mode",
+			Type:       "enum",
+			Access:     "ro",
+			Prominence: "primary",
+			Options: []hubEnumOption{
+				{Value: "unlocked", Label: "Unlocked"},
+				{Value: "freeze", Label: "Freeze", Tone: "warn"},
+				{Value: "lock", Label: "Lock", Tone: "warn"},
+				{Value: "focus", Label: "Focus", Tone: "danger"},
+				{Value: "blackout", Label: "Blackout", Tone: "danger"},
+			},
+		},
+		{
+			Id:          "kill_switch_min_left",
+			Label:       "Quick Lock",
+			Type:        "number",
+			Access:      "ro",
+			Prominence:  "primary",
+			Unit:        "min",
+			Widget:      "value",
+			VisibleWhen: &hubVisibleWhen{Entity: "kill_switch_min_left", Neq: f64Ptr(0)},
+		},
+		{
+			Id:          "pending_total",
+			Label:       "Queue",
+			Type:        "number",
+			Access:      "ro",
+			Prominence:  "primary",
+			Widget:      "value",
+			VisibleWhen: &hubVisibleWhen{Entity: "pending_total", Neq: f64Ptr(0)},
+		},
 		{Id: "devices_total", Label: "Devices", Type: "number", Access: "ro", Prominence: "primary", Widget: "value"},
-		{Id: "pending_total", Label: "Pending", Type: "number", Access: "ro", Prominence: "primary", Widget: "value"},
-		{Id: "internet_blocked", Label: "Internet blocked", Type: "bool", Access: "ro", Prominence: "secondary"},
-		{Id: "suspend_active", Label: "Suspend active", Type: "bool", Access: "ro", Prominence: "secondary"},
-		{Id: "kill_switch_min_left", Label: "Kill switch left", Type: "number", Access: "ro", Prominence: "secondary", Unit: "min", Widget: "value"},
+		{Id: "active_schedules", Label: "Schedules", Type: "number", Access: "ro", Prominence: "secondary", Widget: "value"},
 		{Id: "groups_total", Label: "Groups", Type: "number", Access: "ro", Prominence: "secondary", Widget: "value"},
+		{Id: "internet_blocked", Label: "Internet blocked", Type: "bool", Access: "ro", Prominence: "hidden"},
+		{Id: "suspend_active", Label: "Suspend active", Type: "bool", Access: "ro", Prominence: "hidden"},
 	}
 
 	entities = append(entities, buildScopeEntities("all", []string{"All"}, allSuspendOpts, allRestrictOpts)...)
@@ -222,7 +293,7 @@ func (s *Server) handleHubManifest(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, hubManifest{
 		Id:       "netlock",
 		Name:     "NetLock",
-		Group:    "System",
+		Group:    "Apps",
 		Entities: entities,
 	})
 }
@@ -233,14 +304,23 @@ func (s *Server) hubStateLocked(nowMs int64) hubState {
 	internetBlocked := false
 	suspendActive := false
 	var maxKsRemMs int64
+	maxModeRank := 0
 
 	for _, grp := range s.state.Groups {
 		pendingTotal += len(grp.PendingQueue)
+		grpBlocksNet := false
+		grpBlocksEss := false
+		grpSuspends := false
 		if rem := grp.Policy.RemoteKillSwitch.ExpiresAtMs - nowMs; rem > 0 {
 			if grp.Policy.RemoteKillSwitch.BlockAllInternet {
+				grpBlocksNet = true
 				internetBlocked = true
+				if !grp.Policy.RemoteKillSwitch.AllowEssentialApps {
+					grpBlocksEss = true
+				}
 			}
 			if grp.Policy.RemoteKillSwitch.SuspendNonEssential {
+				grpSuspends = true
 				suspendActive = true
 			}
 			if rem > maxKsRemMs {
@@ -253,14 +333,35 @@ func (s *Server) hubStateLocked(nowMs int64) hubState {
 			if _, active := policy.ActiveWindowEnd(sched, now); active {
 				activeSchedules++
 				if sched.BlockAllInternet {
+					grpBlocksNet = true
 					internetBlocked = true
+					if !sched.AllowEssentialApps {
+						grpBlocksEss = true
+					}
 				}
 				if sched.SuspendNonEssential || len(sched.BlockedPackages) > 0 {
+					grpSuspends = true
 					suspendActive = true
 				}
 			}
 		}
+		grpRank := 0
+		switch {
+		case grpBlocksNet && grpSuspends && grpBlocksEss:
+			grpRank = 4
+		case grpBlocksNet && grpSuspends:
+			grpRank = 3
+		case grpBlocksNet:
+			grpRank = 2
+		case grpSuspends:
+			grpRank = 1
+		}
+		if grpRank > maxModeRank {
+			maxModeRank = grpRank
+		}
 	}
+
+	modes := [5]string{"unlocked", "freeze", "lock", "focus", "blackout"}
 
 	ksMinLeft := 0
 	if maxKsRemMs > 0 {
@@ -269,6 +370,7 @@ func (s *Server) hubStateLocked(nowMs int64) hubState {
 
 	return hubState{
 		Values: map[string]any{
+			"mode":                 modes[maxModeRank],
 			"active_schedules":     activeSchedules,
 			"devices_total":        len(s.state.Devices),
 			"pending_total":        pendingTotal,
@@ -295,15 +397,37 @@ func (s *Server) handleHubState(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, st)
 }
 
-func parseHubTarget(entity string) (scope, groupId, action string, ok bool) {
+func parseHubTarget(entity string) (scope, groupId, action string, suspendScope model.SuspendMode, ok bool) {
 	parts := strings.Split(entity, ".")
 	if len(parts) == 2 && parts[0] != "" && parts[1] != "" {
 		if parts[0] == "all" {
-			return "all", "", parts[1], true
+			return "all", "", parts[1], model.SuspendModeCustom, true
 		}
-		return "group", parts[0], parts[1], true
+		return "group", parts[0], parts[1], model.SuspendModeCustom, true
 	}
-	return "", "", "", false
+	if len(parts) == 3 && parts[0] != "" && parts[1] != "" && parts[2] != "" {
+		switch parts[1] {
+		case "focus", "blackout", "freeze":
+		default:
+			return "", "", "", "", false
+		}
+		var sc model.SuspendMode
+		switch parts[2] {
+		case "custom":
+			sc = model.SuspendModeCustom
+		case "non_essential":
+			sc = model.SuspendModeNonEssential
+		case "all":
+			sc = model.SuspendModeAll
+		default:
+			return "", "", "", "", false
+		}
+		if parts[0] == "all" {
+			return "all", "", parts[1], sc, true
+		}
+		return "group", parts[0], parts[1], sc, true
+	}
+	return "", "", "", "", false
 }
 
 func parseKillSwitchMinutes(raw any) (int, bool) {
@@ -372,7 +496,7 @@ func (s *Server) handleHubCommand(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	scope, groupId, action, ok := parseHubTarget(entity)
+	scope, groupId, action, suspendScope, ok := parseHubTarget(entity)
 	if !ok {
 		reject("unknown or read-only entity")
 		return
@@ -426,7 +550,7 @@ func (s *Server) handleHubCommand(w http.ResponseWriter, r *http.Request) {
 			label = "Freeze"
 		}
 		for _, grp := range targets {
-			out, err := policy.RequestGroupKillSwitch(s.state, grp, mins, blockNet, allowEss, suspendNonEss, label, actor, nowMs)
+			out, err := policy.RequestGroupKillSwitch(s.state, grp, mins, false, blockNet, allowEss, suspendNonEss, suspendScope, label, actor, nowMs)
 			if err != nil {
 				reject(err.Error())
 				return

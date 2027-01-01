@@ -13,6 +13,7 @@ import com.netlock.app.model.InstalledApp
 import com.netlock.app.model.NetLockPolicy
 import com.netlock.app.model.PendingStatus
 import com.netlock.app.model.RemoteKillSwitch
+import com.netlock.app.model.SuspendMode
 import com.netlock.app.model.SyncConfig
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
@@ -359,5 +360,65 @@ class GroupSyncEngineTest {
         assertTrue(ks2.blockAllInternet)
         assertFalse(ks2.allowEssentialApps)
         assertTrue(ks2.suspendNonEssential)
+    }
+
+    @Test
+    fun `remote kill switch propagates suspendScope monotonically and never downgrades`() {
+        val serverNow = 1_700_000_000_000L
+        val clock = ClockSnapshot(serverNow, 50_000L, 1, ZoneOffset.UTC)
+        val respNE = DevicePolicyResponse(
+            serverTimeMs = serverNow,
+            groupId = "default",
+            groupName = "Default",
+            groupRevision = 1L,
+            policy = GroupPolicy(
+                remoteKillSwitch = RemoteKillSwitch(
+                    id = "ks-sc",
+                    issuedAtMs = serverNow,
+                    expiresAtMs = serverNow + 60 * 60_000L,
+                    blockAllInternet = true,
+                    allowEssentialApps = true,
+                    suspendNonEssential = true,
+                    suspendScope = SuspendMode.NON_ESSENTIAL,
+                    reason = "Focus NE"
+                )
+            )
+        )
+
+        val engaged = GroupSyncEngine.applyPulledPolicy(NetLockPolicy(), respNE, clock)
+        val ks1 = engaged.updatedPolicy.killSwitch!!
+        assertEquals(SuspendMode.NON_ESSENTIAL, ks1.suspendScope)
+
+        // Shorter remote Focus with ALL upgrades scope without shortening deadline.
+        val respAll = respNE.copy(
+            groupRevision = 2L,
+            policy = GroupPolicy(
+                remoteKillSwitch = respNE.policy.remoteKillSwitch.copy(
+                    expiresAtMs = serverNow + 20 * 60_000L,
+                    suspendScope = SuspendMode.ALL,
+                    reason = "Focus ALL"
+                )
+            )
+        )
+        val upgraded = GroupSyncEngine.applyPulledPolicy(engaged.updatedPolicy, respAll, clock)
+        val ks2 = upgraded.updatedPolicy.killSwitch!!
+        assertEquals(ks1.endsAtEpochMs, ks2.endsAtEpochMs)
+        assertEquals(SuspendMode.ALL, ks2.suspendScope)
+
+        // Longer remote Focus with CUSTOM extends deadline while preserving ALL.
+        val respCustomLong = respNE.copy(
+            groupRevision = 3L,
+            policy = GroupPolicy(
+                remoteKillSwitch = respNE.policy.remoteKillSwitch.copy(
+                    expiresAtMs = serverNow + 120 * 60_000L,
+                    suspendScope = SuspendMode.CUSTOM,
+                    reason = "Extend"
+                )
+            )
+        )
+        val extended = GroupSyncEngine.applyPulledPolicy(upgraded.updatedPolicy, respCustomLong, clock)
+        val ks3 = extended.updatedPolicy.killSwitch!!
+        assertEquals(120 * 60_000L, ks3.durationMs)
+        assertEquals(SuspendMode.ALL, ks3.suspendScope)
     }
 }

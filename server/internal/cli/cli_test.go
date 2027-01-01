@@ -86,8 +86,7 @@ func TestCLIScheduleParsingAndPendingCancel(t *testing.T) {
 		"--days", "weekdays",
 		"--start", "22:30",
 		"--end", "06:30",
-		"--internet=true",
-		"--essential=true",
+		"--lock",
 	)
 	if code != 0 {
 		t.Fatalf("schedule add code=%d err=%q", code, errOut)
@@ -243,9 +242,8 @@ func TestCLIScheduleEditPreservesOmittedFlagsAndExpiryCap(t *testing.T) {
 		"--days", "weekdays",
 		"--start", "22:30",
 		"--end", "06:30",
-		"--internet=true",
-		"--essential=true",
-		"--suspend-others=true",
+		"--focus",
+		"--scope", "all",
 		"--apps", "com.x",
 		"--expires-days", "45",
 	)
@@ -276,15 +274,48 @@ func TestCLIScheduleEditPreservesOmittedFlagsAndExpiryCap(t *testing.T) {
 	}
 	got := grpAfter.Policy.Schedules["bed"]
 	if got.EndMin != 420 || got.StartMin != 1350 || got.Name != "Bedtime" ||
-		!got.AllowEssentialApps || !got.SuspendNonEssential ||
+		!got.AllowEssentialApps || !got.SuspendNonEssential || got.SuspendScope != model.SuspendModeAll ||
 		len(got.BlockedPackages) != 1 || got.BlockedPackages[0] != "com.x" ||
 		got.ExpiresAtMs != origExpiry {
 		t.Fatalf("schedule edit clobbered fields: got=%+v origExpiry=%d", got, origExpiry)
 	}
 
 	code, listOut, errOut := execCLI(t, ts.URL, "schedule", "list")
-	if code != 0 || !strings.Contains(listOut, "suspend=true") || !strings.Contains(listOut, "expires=") {
+	if code != 0 || !strings.Contains(listOut, "mode=focus") || !strings.Contains(listOut, "scope=ALL") || !strings.Contains(listOut, "expires=") {
 		t.Fatalf("schedule list code=%d out=%q err=%q", code, listOut, errOut)
+	}
+
+	// Conflicting schedule flags fail with exit 2.
+	if code, _, _ := execCLI(t, ts.URL, "schedule", "add", "--id", "c1", "--name", "C1", "--days", "daily", "--start", "00:00", "--end", "00:00", "--focus", "--freeze"); code != 2 {
+		t.Fatalf("expected exit 2 for --focus --freeze, got %d", code)
+	}
+	if code, _, _ := execCLI(t, ts.URL, "schedule", "add", "--id", "c2", "--name", "C2", "--days", "daily", "--start", "00:00", "--end", "00:00", "--freeze", "--no-essential"); code != 2 {
+		t.Fatalf("expected exit 2 for --freeze --no-essential, got %d", code)
+	}
+	if code, _, _ := execCLI(t, ts.URL, "schedule", "add", "--id", "c3", "--name", "C3", "--days", "daily", "--start", "00:00", "--end", "00:00", "--lock", "--scope", "all"); code != 2 {
+		t.Fatalf("expected exit 2 for --lock --scope all, got %d", code)
+	}
+
+	// 24h blackout schedule prints "24h" and mode=blackout.
+	if code, _, errOut := execCLI(t, ts.URL, "schedule", "add", "--id", "allday", "--name", "AllDay", "--days", "daily", "--start", "00:00", "--end", "00:00", "--blackout", "--scope", "all"); code != 0 {
+		t.Fatalf("add allday blackout code=%d err=%q", code, errOut)
+	}
+	code, listOut2, errOut := execCLI(t, ts.URL, "schedule", "list")
+	if code != 0 || !strings.Contains(listOut2, "24h") || !strings.Contains(listOut2, "mode=blackout") {
+		t.Fatalf("schedule list missing 24h / mode=blackout: code=%d out=%q err=%q", code, listOut2, errOut)
+	}
+
+	// Switch allday from blackout -> freeze (queued), and allow --no-essential=false on edit.
+	if code, out, errOut := execCLI(t, ts.URL, "schedule", "edit", "--id", "allday", "--freeze", "--no-essential=false"); code != 0 || !strings.Contains(out, "queued") {
+		t.Fatalf("expected freeze edit queued: code=%d out=%q err=%q", code, out, errOut)
+	}
+	// Editing blackout with --no-essential=false must fail with exit 2.
+	if code, _, _ := execCLI(t, ts.URL, "schedule", "edit", "--id", "allday", "--blackout", "--no-essential=false"); code != 2 {
+		t.Fatalf("expected exit 2 for --blackout --no-essential=false, got %d", code)
+	}
+	// Switching bed from focus -> lock with --no-essential=false clears suspend and keeps essential true.
+	if code, _, errOut := execCLI(t, ts.URL, "schedule", "edit", "--id", "bed", "--lock", "--no-essential=false"); code != 0 {
+		t.Fatalf("bed edit --lock failed: code=%d err=%q", code, errOut)
 	}
 }
 
@@ -324,7 +355,7 @@ func TestCLIScheduleAddDefaultsEssentialTrue(t *testing.T) {
 		t.Fatalf("unmarshal group: %v", err)
 	}
 	if !grp.Policy.Schedules["def"].AllowEssentialApps {
-		t.Fatalf("expected AllowEssentialApps to default to true when --essential is omitted")
+		t.Fatalf("expected AllowEssentialApps to default to true when --no-essential is omitted")
 	}
 }
 
@@ -367,41 +398,44 @@ func TestCLISuspendedAppsAndRemoteLock(t *testing.T) {
 		t.Fatalf("suspended replace code=%d out=%q err=%q", code, out, errOut)
 	}
 
-	// Reject invalid --freeze combinations.
+	// Reject invalid --freeze and --scope combinations.
 	if code, _, _ := execCLI(t, ts.URL, "lock", "30", "--freeze", "--focus"); code == 0 {
 		t.Fatalf("expected error for --freeze --focus")
 	}
 	if code, _, _ := execCLI(t, ts.URL, "lock", "30", "--freeze", "--no-essential"); code == 0 {
 		t.Fatalf("expected error for --freeze --no-essential")
 	}
+	if code, _, _ := execCLI(t, ts.URL, "lock", "30", "--scope", "all"); code != 2 {
+		t.Fatalf("expected exit 2 for --scope all without --focus/--freeze, got %d", code)
+	}
 
-	// Engage 30m Freeze first, check status prints freeze=.
-	code, out, errOut = execCLI(t, ts.URL, "lock", "30", "--freeze")
+	// Engage 30m Freeze with --scope non-essential first, check status prints freeze=.
+	code, out, errOut = execCLI(t, ts.URL, "lock", "30", "--freeze", "--scope", "non-essential")
 	if code != 0 || !strings.Contains(out, "applied") {
-		t.Fatalf("lock 30 --freeze code=%d out=%q err=%q", code, out, errOut)
+		t.Fatalf("lock 30 --freeze --scope non-essential code=%d out=%q err=%q", code, out, errOut)
 	}
 	code, freezeStatusOut, errOut := execCLI(t, ts.URL, "status")
-	if code != 0 || !strings.Contains(freezeStatusOut, "freeze=") {
-		t.Fatalf("status missing freeze= info: code=%d out=%q err=%q", code, freezeStatusOut, errOut)
+	if code != 0 || !strings.Contains(freezeStatusOut, "freeze=") || !strings.Contains(freezeStatusOut, "NON_ESSENTIAL") {
+		t.Fatalf("status missing freeze=/NON_ESSENTIAL info: code=%d out=%q err=%q", code, freezeStatusOut, errOut)
 	}
 
-	// Tighten with 15m --focus: upgrades to Focus without shortening expiry.
+	// Tighten with 15m --focus --scope all: upgrades to Focus + ALL without shortening expiry.
 	_, rawBefore, _ := execCLI(t, ts.URL, "--json", "group", "show", "default")
 	var before model.Group
 	if err := json.Unmarshal([]byte(rawBefore), &before); err != nil {
 		t.Fatalf("unmarshal before: %v", err)
 	}
-	code, out, errOut = execCLI(t, ts.URL, "lock", "15", "--focus")
+	code, out, errOut = execCLI(t, ts.URL, "lock", "15", "--focus", "--scope", "all")
 	if code != 0 || !strings.Contains(out, "applied") {
-		t.Fatalf("lock 15 --focus code=%d out=%q err=%q", code, out, errOut)
+		t.Fatalf("lock 15 --focus --scope all code=%d out=%q err=%q", code, out, errOut)
 	}
 	_, rawMid, _ := execCLI(t, ts.URL, "--json", "group", "show", "default")
 	var mid model.Group
 	if err := json.Unmarshal([]byte(rawMid), &mid); err != nil {
 		t.Fatalf("unmarshal mid: %v", err)
 	}
-	if !mid.Policy.RemoteKillSwitch.BlockAllInternet || !mid.Policy.RemoteKillSwitch.SuspendNonEssential || mid.Policy.RemoteKillSwitch.ExpiresAtMs < before.Policy.RemoteKillSwitch.ExpiresAtMs {
-		t.Fatalf("expected Focus tighten without shortening expiry: before=%+v mid=%+v", before.Policy.RemoteKillSwitch, mid.Policy.RemoteKillSwitch)
+	if !mid.Policy.RemoteKillSwitch.BlockAllInternet || !mid.Policy.RemoteKillSwitch.SuspendNonEssential || mid.Policy.RemoteKillSwitch.SuspendScope != model.SuspendModeAll || mid.Policy.RemoteKillSwitch.ExpiresAtMs < before.Policy.RemoteKillSwitch.ExpiresAtMs {
+		t.Fatalf("expected Focus+ALL tighten without shortening expiry: before=%+v mid=%+v", before.Policy.RemoteKillSwitch, mid.Policy.RemoteKillSwitch)
 	}
 
 	// Extend to 60m with --no-essential and custom reason -> Blackout.
@@ -415,7 +449,7 @@ func TestCLISuspendedAppsAndRemoteLock(t *testing.T) {
 		t.Fatalf("status missing suspended/restricted/blackout info: code=%d out=%q err=%q", code, statusOut, errOut)
 	}
 	code, showOut, errOut := execCLI(t, ts.URL, "group", "show", "default")
-	if code != 0 || !strings.Contains(showOut, "Suspended Apps (") || !strings.Contains(showOut, "Restricted Apps (") || !strings.Contains(showOut, "Kill Switch: Blackout") || !strings.Contains(showOut, "allowEssential=false") || !strings.Contains(showOut, "deep work") {
-		t.Fatalf("group show missing suspended/restricted/lock info: code=%d out=%q err=%q", code, showOut, errOut)
+	if code != 0 || !strings.Contains(showOut, "Suspended Apps (") || !strings.Contains(showOut, "Restricted Apps (") || !strings.Contains(showOut, "Quick Lock: Blackout") || !strings.Contains(showOut, "scope=ALL") || !strings.Contains(showOut, "allowEssential=false") || !strings.Contains(showOut, "deep work") {
+		t.Fatalf("group show missing suspended/restricted/lock/scope info: code=%d out=%q err=%q", code, showOut, errOut)
 	}
 }

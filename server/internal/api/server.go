@@ -26,14 +26,16 @@ const (
 )
 
 type Server struct {
-	mu        sync.Mutex
-	store     store.Store
-	guard     *auth.Guard
-	defaultTZ string
-	nowFn     func() int64
-	state     *model.ServerState
-	mux       *http.ServeMux
-	deviceMux *http.ServeMux
+	mu           sync.Mutex
+	store        store.Store
+	guard        *auth.Guard
+	defaultTZ    string
+	nowFn        func() int64
+	state        *model.ServerState
+	mux          *http.ServeMux
+	deviceMux    *http.ServeMux
+	events       *deviceEventHub
+	sseKeepalive time.Duration
 }
 
 func NewServer(st store.Store, guard *auth.Guard, defaultTZ string, nowFn func() int64) (*Server, error) {
@@ -56,13 +58,15 @@ func NewServer(st store.Store, guard *auth.Guard, defaultTZ string, nowFn func()
 	}
 
 	s := &Server{
-		store:     st,
-		guard:     guard,
-		defaultTZ: defaultTZ,
-		nowFn:     nowFn,
-		state:     state,
-		mux:       http.NewServeMux(),
-		deviceMux: http.NewServeMux(),
+		store:        st,
+		guard:        guard,
+		defaultTZ:    defaultTZ,
+		nowFn:        nowFn,
+		state:        state,
+		mux:          http.NewServeMux(),
+		deviceMux:    http.NewServeMux(),
+		events:       newDeviceEventHub(),
+		sseKeepalive: defaultDeviceSSEKeepalive,
 	}
 
 	s.mu.Lock()
@@ -98,10 +102,12 @@ func (s *Server) registerRoutes() {
 		m.HandleFunc("GET /health", s.requireDevice(s.handleHealth))
 		m.HandleFunc("GET /v2/device/policy", s.requireDevice(s.handleDevicePolicy))
 		m.HandleFunc("POST /v2/device/heartbeat", s.requireDevice(s.handleDeviceHeartbeat))
+		m.HandleFunc("GET /v2/device/events", s.requireDevice(s.handleDeviceEvents))
 	}
 
 	/* admin overview and audit */
 	s.mux.HandleFunc("GET /v2/admin/status", s.requireAdmin(s.handleAdminStatus))
+	s.mux.HandleFunc("GET /v2/admin/events", s.requireAdmin(s.handleAdminEvents))
 	s.mux.HandleFunc("GET /v2/admin/audit", s.requireAdmin(s.handleAdminAudit))
 
 	/* admin groups */
@@ -136,6 +142,7 @@ func (s *Server) registerRoutes() {
 	/* optional Hub Class A facade (read-only metrics + tighten-only actions) */
 	s.mux.HandleFunc("GET /hub/manifest", s.requireAdmin(s.handleHubManifest))
 	s.mux.HandleFunc("GET /hub/state", s.requireAdmin(s.handleHubState))
+	s.mux.HandleFunc("GET /hub/events", s.requireAdmin(s.handleHubEvents))
 	s.mux.HandleFunc("POST /hub/command", s.requireAdmin(s.handleHubCommand))
 }
 
@@ -211,6 +218,7 @@ func (s *Server) RunBindings(ctx context.Context, rawBindings []ListenerBinding)
 		listeners = append(listeners, activeListener{ln: ln, handler: b.Handler})
 	}
 
+	s.events.reset()
 	loopCtx, cancelLoop := context.WithCancel(ctx)
 	defer cancelLoop()
 	go s.runMaturationLoop(loopCtx)
@@ -245,6 +253,7 @@ func (s *Server) RunBindings(ctx context.Context, rawBindings []ListenerBinding)
 	}
 
 	cancelLoop()
+	s.events.closeAll()
 	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancelShutdown()
 	for _, srv := range servers {
@@ -304,6 +313,9 @@ func (s *Server) persistLocked(events []model.AuditEvent) error {
 		if err := s.store.AppendAudit(events); err != nil {
 			return err
 		}
+	}
+	if s.events != nil {
+		s.events.notify()
 	}
 	return nil
 }

@@ -48,7 +48,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.netlock.app.domain.DelayClassifier
+import com.netlock.app.model.EffectiveMode
 import com.netlock.app.model.MAX_KILL_SWITCH_MINUTES
+import com.netlock.app.model.SuspendMode
 import com.netlock.app.ui.NetLockUiState
 import com.netlock.app.ui.NetLockViewModel
 import com.netlock.app.ui.components.LockMode
@@ -147,11 +149,13 @@ fun ControlScreen(
                 Text(
                     text = when {
                         !isDeviceOwner -> "Setup"
-                        blockAll -> "Locked"
-                        eval?.suspendNonEssential == true || eval?.suspendAllUserApps == true -> "Focused"
-                        !eval?.desiredSuspendedPackages.isNullOrEmpty() ->
-                            "${eval?.desiredSuspendedPackages?.size ?: 0} Apps Suspended"
-                        else -> "Unlocked"
+                        else -> when (eval?.effectiveMode ?: EffectiveMode.UNLOCKED) {
+                            EffectiveMode.UNLOCKED -> "Unlocked"
+                            EffectiveMode.FREEZE -> "Freeze"
+                            EffectiveMode.LOCK -> "Lock"
+                            EffectiveMode.FOCUS -> "Focus"
+                            EffectiveMode.BLACKOUT -> "Blackout"
+                        }
                     },
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
@@ -166,13 +170,23 @@ fun ControlScreen(
                 }
             }
 
-            val activeNames = buildList {
+            val secondaryParts = buildList {
+                if (eval != null &&
+                    (eval.suspendAllUserApps || eval.suspendNonEssential) &&
+                    eval.effectiveSuspendMode != uiState.policy.suspendMode
+                ) {
+                    when (eval.effectiveSuspendMode) {
+                        SuspendMode.ALL -> add("Suspend · All")
+                        SuspendMode.NON_ESSENTIAL -> add("Suspend · Non-essential")
+                        SuspendMode.CUSTOM -> Unit
+                    }
+                }
                 activeLocalSchedules.forEach { add(it.name) }
                 activeGroupSchedules.forEach { add(it.name) }
             }
-            if (activeNames.isNotEmpty()) {
+            if (secondaryParts.isNotEmpty()) {
                 Text(
-                    text = activeNames.joinToString(" · "),
+                    text = secondaryParts.joinToString(" · "),
                     style = MaterialTheme.typography.bodySmall,
                     color = statusSecondaryColor
                 )
@@ -182,20 +196,34 @@ fun ControlScreen(
         // Quick Lock Card
         MinimalCard(verticalSpacing = 12.dp) {
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Lock,
-                    contentDescription = null,
-                    tint = if (ksActive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(18.dp)
-                )
-                Text(
-                    text = "Quick Lock",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Lock,
+                        contentDescription = null,
+                        tint = if (ksActive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Quick Lock",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                val activeKs = uiState.policy.killSwitch
+                if (ksActive && activeKs?.suspendNonEssential == true && activeKs.suspendScope != SuspendMode.CUSTOM) {
+                    Text(
+                        text = if (activeKs.suspendScope == SuspendMode.ALL) "All" else "Non-essential",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
 
             if (ksActive) {
@@ -278,6 +306,7 @@ fun ControlScreen(
                         customMinutesText = ""
                     },
                     onCustomChange = { customMinutesText = it },
+                    placeholder = "min",
                     unitSuffix = "m",
                     maxDigits = 5,
                     formatPreset = DelayClassifier::formatMinutes,
@@ -328,7 +357,7 @@ fun ControlScreen(
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
-                        text = "Setup incomplete — check Settings",
+                        text = "Permissions needed",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

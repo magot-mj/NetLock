@@ -146,8 +146,11 @@ func runHardening(c *Client, args []string, asJSON bool, out io.Writer) error {
 func runLock(c *Client, args []string, asJSON bool, out io.Writer) error {
 	fs := flag.NewFlagSet("lock", flag.ContinueOnError)
 	group := fs.String("group", model.DefaultGroupId, "Target group ID")
-	focus := fs.Bool("focus", false, "Also suspend apps (Focus mode)")
+	lockF := fs.Bool("lock", false, "Block internet only (default)")
+	focus := fs.Bool("focus", false, "Block internet and suspend apps")
+	blackout := fs.Bool("blackout", false, "Block all internet (including essential) and suspend apps")
 	freeze := fs.Bool("freeze", false, "Suspend apps without blocking internet")
+	scopeRaw := fs.String("scope", "custom", "Suspend scope for --focus/--blackout/--freeze (custom, non-essential, all)")
 	noEssential := fs.Bool("no-essential", false, "Block essential apps as well")
 	reason := fs.String("reason", "", "Optional reason recorded in audit log")
 	pos, err := parseFlagsInterspersed(fs, args)
@@ -155,23 +158,27 @@ func runLock(c *Client, args []string, asJSON bool, out io.Writer) error {
 		return err
 	}
 	if len(pos) != 1 {
-		return usageErrorf("usage: netlock ctl lock <minutes> [--group default] [--focus|--freeze] [--no-essential] [--reason \"...\"]")
+		return usageErrorf("usage: netlock ctl lock <minutes> [--group default] [--lock|--focus|--blackout|--freeze] [--scope custom|non-essential|all] [--no-essential] [--reason \"...\"]")
 	}
-	if *freeze && (*focus || *noEssential) {
-		return usageErrorf("--freeze cannot be combined with --focus or --no-essential")
+	visited := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { visited[f.Name] = true })
+	blockNet, allowEss, suspend, parsedScope, err := resolveModeFlags(
+		*lockF, *focus, *blackout, *freeze, *noEssential, *scopeRaw,
+		false, visited, true, true, false, model.SuspendModeCustom,
+	)
+	if err != nil {
+		return err
 	}
 	mins, err := strconv.Atoi(pos[0])
 	if err != nil || mins < 1 || mins > model.MaxKillSwitchMinutes {
 		return usageErrorf("minutes must be an integer between 1 and %d", model.MaxKillSwitchMinutes)
 	}
-	blockNet := !*freeze
-	suspend := *focus || *freeze
-	allowEss := !*noEssential
 	req := model.SetKillSwitchRequest{
 		DurationMinutes:     mins,
 		BlockAllInternet:    &blockNet,
 		AllowEssentialApps:  &allowEss,
 		SuspendNonEssential: suspend,
+		SuspendScope:        parsedScope,
 		Reason:              *reason,
 	}
 	path := "/v2/admin/groups/" + url.PathEscape(*group) + "/kill-switch"

@@ -11,13 +11,6 @@ const val MAX_KILL_SWITCH_MS:       Long = MAX_KILL_SWITCH_MINUTES.toLong() * 60
 const val RELEASE_DPC_WINDOW_MS:    Long = 15 * 60_000L
 
 @Serializable
-enum class SuspendMode {
-    CUSTOM,
-    NON_ESSENTIAL,
-    ALL
-}
-
-@Serializable
 data class SyncConfig(
     val enabled: Boolean = false,
     val serverUrl: String = "",
@@ -62,7 +55,8 @@ data class KillSwitchState(
     val reason: String = "Kill Switch",
     val blockAllInternet: Boolean = true,
     val allowEssentialApps: Boolean = true,
-    val suspendNonEssential: Boolean = false
+    val suspendNonEssential: Boolean = false,
+    val suspendScope: SuspendMode = SuspendMode.CUSTOM
 )
 
 @Serializable
@@ -133,6 +127,8 @@ data class ClockSnapshot(
     val zoneId: ZoneId
 )
 
+enum class EffectiveMode { UNLOCKED, FREEZE, LOCK, FOCUS, BLACKOUT }
+
 data class EvaluationResult(
     val updatedPolicy: NetLockPolicy,
     val policyChanged: Boolean,
@@ -142,8 +138,10 @@ data class EvaluationResult(
     val activeGroupScheduleIds: Set<String> = emptySet(),
     val blockAllInternet: Boolean,
     val effectiveAllowLan: Boolean = false,
+    val effectiveSuspendMode: SuspendMode = updatedPolicy.suspendMode,
     val suspendNonEssential: Boolean = false,
     val suspendAllUserApps: Boolean = false,
+    val effectiveMode: EffectiveMode = EffectiveMode.UNLOCKED,
     val desiredSuspendedPackages: Set<String>,
     val effectiveEssentialPackages: Set<String> = emptySet(),
     val effectiveAllowedInternetPackages: Set<String>,

@@ -26,17 +26,36 @@ import com.netlock.app.ui.components.TogglePill
 
 @Composable
 internal fun SettingsAppsCard(
+    essentialCount: Int,
+    restrictedCount: Int,
+    suspendMode: SuspendMode,
+    localSuspendedCount: Int,
+    groupSuspendedCount: Int,
     onEditEssential: () -> Unit,
     onEditSuspend: () -> Unit
 ) {
+    val essentialSubtitle = buildString {
+        append("$essentialCount")
+        if (restrictedCount > 0) append(" · $restrictedCount restricted")
+    }
+    val suspendSubtitle = buildString {
+        when (suspendMode) {
+            SuspendMode.ALL -> append("All")
+            SuspendMode.NON_ESSENTIAL -> append("Non-essential")
+            SuspendMode.CUSTOM -> append("Custom · $localSuspendedCount")
+        }
+        if (groupSuspendedCount > 0) append(" · +$groupSuspendedCount")
+    }
     MinimalCard(verticalSpacing = 8.dp) {
         AppSummaryRow(
             title = "Essential",
+            subtitle = essentialSubtitle,
             onEdit = onEditEssential
         )
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
         AppSummaryRow(
             title = "Suspend",
+            subtitle = suspendSubtitle,
             onEdit = onEditSuspend
         )
     }
@@ -54,13 +73,15 @@ internal fun SuspendPolicyDialog(
 ) {
     var mode by remember { mutableStateOf(initialMode) }
 
-    val titleText = when (mode) {
-        SuspendMode.ALL -> "Suspend · All"
-        SuspendMode.NON_ESSENTIAL -> "Suspend · Non-essential"
-        SuspendMode.CUSTOM -> buildString {
-            append("Suspend · ${initialPackages.size} local")
-            if (groupBlockedPackages.isNotEmpty() && groupName.isNotBlank()) {
-                append(" · ${groupBlockedPackages.size} $groupName")
+    val buildTitle: (Int) -> String = { count ->
+        when (mode) {
+            SuspendMode.ALL -> "Suspend · All"
+            SuspendMode.NON_ESSENTIAL -> "Suspend · Non-essential"
+            SuspendMode.CUSTOM -> buildString {
+                append("Suspend · $count local")
+                if (groupBlockedPackages.isNotEmpty() && groupName.isNotBlank()) {
+                    append(" · ${groupBlockedPackages.size} $groupName")
+                }
             }
         }
     }
@@ -69,7 +90,8 @@ internal fun SuspendPolicyDialog(
         apps = apps,
         selected = initialPackages,
         lockedPackages = groupBlockedPackages,
-        title = titleText,
+        title = buildTitle(initialPackages.size),
+        titleBuilder = buildTitle,
         showAppList = mode == SuspendMode.CUSTOM,
         headerContent = {
             Row(
@@ -77,9 +99,9 @@ internal fun SuspendPolicyDialog(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 TogglePill(
-                    label = "All",
-                    selected = mode == SuspendMode.ALL,
-                    onClick = { mode = SuspendMode.ALL },
+                    label = "Custom",
+                    selected = mode == SuspendMode.CUSTOM,
+                    onClick = { mode = SuspendMode.CUSTOM },
                     modifier = Modifier.weight(1f)
                 )
                 TogglePill(
@@ -89,9 +111,9 @@ internal fun SuspendPolicyDialog(
                     modifier = Modifier.weight(1.35f)
                 )
                 TogglePill(
-                    label = "Custom",
-                    selected = mode == SuspendMode.CUSTOM,
-                    onClick = { mode = SuspendMode.CUSTOM },
+                    label = "All",
+                    selected = mode == SuspendMode.ALL,
+                    onClick = { mode = SuspendMode.ALL },
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -104,6 +126,7 @@ internal fun SuspendPolicyDialog(
 @Composable
 private fun AppSummaryRow(
     title: String,
+    subtitle: String,
     onEdit: () -> Unit
 ) {
     Row(
@@ -111,11 +134,21 @@ private fun AppSummaryRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.Medium
-        )
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
         TextButton(
             onClick = onEdit,
             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),

@@ -120,6 +120,7 @@ fun PendingScreen(
                     customDelayText = ""
                 },
                 onCustomChange = { customDelayText = it },
+                placeholder = "min",
                 unitSuffix = "m",
                 maxDigits = 4,
                 formatPreset = DelayClassifier::formatMinutes,
@@ -280,7 +281,7 @@ fun PendingScreen(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = formatTerseServerSummary(entry.item.summary),
+                            text = entry.item.summary,
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Medium,
                             modifier = Modifier.weight(1f)
@@ -308,18 +309,4 @@ fun PendingScreen(
             }
         }
     }
-}
-
-private fun formatTerseServerSummary(raw: String): String {
-    return raw
-        .replace("Reduce delay ", "Delay ")
-        .replace("->", "→")
-        .replace("Allow local network (LAN) during internet locks", "LAN → On")
-        .replace("Loosen hardening settings", "Locks")
-        .replace("Allow new essential internet app(s)", "Essential")
-        .replace("Disable schedule ", "Disable ")
-        .replace("Delete schedule ", "Delete ")
-        .replace("Loosen schedule ", "Edit ")
-        .replace("'", "")
-        .trim()
 }

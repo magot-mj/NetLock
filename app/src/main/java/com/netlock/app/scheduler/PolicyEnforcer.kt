@@ -14,6 +14,7 @@ import com.netlock.app.dpc.DpcController
 import com.netlock.app.dpc.ProtectedPackages
 import com.netlock.app.model.ClockSnapshot
 import com.netlock.app.model.EvaluationResult
+import com.netlock.app.sync.LiveSyncController
 import com.netlock.app.vpn.BlackholeVpnService
 import java.time.ZoneId
 
@@ -96,6 +97,7 @@ object PolicyEnforcer {
             }
 
             scheduleNextAlarm(appContext, eval.nextTransitionEpochMs)
+            LiveSyncController.onBlockInternetChanged(appContext, eval.blockAllInternet)
             return eval.copy(
                 updatedPolicy = nextPolicy,
                 policyChanged = eval.policyChanged || suspendedChanged

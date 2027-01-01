@@ -6,9 +6,11 @@ import {
   requestRender,
   state,
 } from "./state.js";
-import { el, formatCountdown, formatMinutes, toast } from "./dom.js";
+import { el, buildCustomNumericBox, formatCountdown, formatMinutes, toast } from "./dom.js";
 import { api, handleMutationFeedback, refreshAll } from "./api.js";
 import { openRestrictedModal, openSuspendedModal } from "./modals.js";
+
+const EXTEND_PRESETS = [15, 30, 60, 120];
 
 const MODE_LABELS = {
   lock: "Lock",
@@ -16,6 +18,24 @@ const MODE_LABELS = {
   blackout: "Blackout",
   freeze: "Freeze",
 };
+
+const SCOPE_OPTIONS = [
+  ["CUSTOM", "Custom"],
+  ["NON_ESSENTIAL", "Non-essential"],
+  ["ALL", "All"],
+];
+
+const SCOPE_RANK = {
+  CUSTOM: 0,
+  NON_ESSENTIAL: 1,
+  ALL: 2,
+};
+
+function formatScopeSuffix(scope) {
+  if (scope === "ALL") return "All";
+  if (scope === "NON_ESSENTIAL") return "Non-essential";
+  return "";
+}
 
 export function buildKillSwitchCard(grp) {
   const ks = grp.policy.remoteKillSwitch || {};
@@ -35,6 +55,10 @@ export function buildKillSwitchCard(grp) {
   const effectiveBlockNet = effectiveMode !== "freeze";
   const effectiveSuspend = effectiveMode !== "lock";
   const effectiveAllowEss = !effectiveBlockNet ? true : (lockedNoEssential ? false : state.ksAllowEssential);
+  const activeScope = lockedSuspend ? (ks.suspendScope || "CUSTOM") : "CUSTOM";
+  const activeScopeRank = SCOPE_RANK[activeScope] || 0;
+  const draftScopeRank = SCOPE_RANK[state.ksScope] || 0;
+  const effectiveScope = !effectiveSuspend ? "CUSTOM" : (draftScopeRank >= activeScopeRank ? state.ksScope : activeScope);
 
   const customParsed = state.ksCustom === "" ? null : Number(state.ksCustom);
   const customValid =
@@ -64,58 +88,39 @@ export function buildKillSwitchCard(grp) {
 
   const metaParts = [];
   if (active) {
+    const scopeSuffix = formatScopeSuffix(ks.suspendScope);
+    const suspendLabel = scopeSuffix ? `Suspend · ${scopeSuffix}` : "Suspend";
     if (!ksBlocksNet) {
-      metaParts.push("Internet on", "Suspend");
+      metaParts.push("Internet on", suspendLabel);
     } else {
       metaParts.push(ks.allowEssentialApps === false ? "All blocked" : "Essential allowed");
-      if (ks.suspendNonEssential) metaParts.push("Suspend");
+      if (ks.suspendNonEssential) metaParts.push(suspendLabel);
     }
   }
 
-  const presetRow = el("div", { class: "preset-row" });
-  for (const mins of KS_PRESETS) {
-    const selected = state.ksCustom === "" && state.ksMinutes === mins;
-    presetRow.appendChild(
-      el("button", {
-        type: "button",
-        class: `preset-btn${selected ? " selected" : ""}`,
-        text: formatMinutes(mins),
-        onclick: () => {
-          state.ksMinutes = mins;
-          state.ksCustom = "";
-          requestRender();
-        },
-      })
-    );
-  }
+  const sendKillSwitch = async (payload) => {
+    try {
+      const res = await api("POST", `/v2/admin/groups/${encodeURIComponent(grp.id)}/kill-switch`, payload);
+      handleMutationFeedback(res);
+      await refreshAll(true);
+    } catch (err) {
+      toast(err.message, true);
+    }
+  };
 
-  const customInput = el("input", {
-    type: "text",
-    inputmode: "numeric",
-    maxlength: "5",
-    class: "custom-input",
-    placeholder: "min",
-    value: state.ksCustom,
-    oninput: () => {
-      const digits = customInput.value.replace(/\D/g, "").slice(0, 5);
-      state.ksCustom = digits;
-      customInput.value = digits;
-      const n = Number(digits);
-      const valid = digits === "" || (Number.isInteger(n) && n >= 1 && n <= MAX_KILL_SWITCH_MINUTES);
-      customBox.className = `custom-box${digits ? (valid ? " active" : " invalid") : ""}`;
-      presetRow.querySelectorAll(".preset-btn").forEach((b) => b.classList.remove("selected"));
-      engageBtn.disabled = !valid || (digits !== "" && n < 1);
-    },
+  const activeCurrentPayload = (durationMinutes, extend) => ({
+    durationMinutes,
+    extend,
+    blockAllInternet: ksBlocksNet,
+    allowEssentialApps: ksBlocksNet ? ks.allowEssentialApps !== false : true,
+    suspendNonEssential: Boolean(ks.suspendNonEssential),
+    suspendScope: ks.suspendNonEssential ? (ks.suspendScope || "CUSTOM") : "CUSTOM",
   });
-  const customBox = el("div", {
-    class: `custom-box${state.ksCustom ? (customValid ? " active" : " invalid") : ""}`,
-  }, [customInput]);
-  presetRow.appendChild(customBox);
 
   const controls = el("div", { class: "ks-controls" }, [
     el("button", {
       type: "button",
-      class: `pill${effectiveMode === "lock" ? " selected" : ""}`,
+      class: `pill${(active ? (!ksBlocksNet ? "freeze" : (ks.suspendNonEssential ? "focus" : "lock")) : effectiveMode) === "lock" ? " selected" : ""}`,
       disabled: lockedSuspend,
       text: "Lock",
       onclick: () => {
@@ -126,16 +131,29 @@ export function buildKillSwitchCard(grp) {
     }),
     el("button", {
       type: "button",
-      class: `pill${effectiveMode === "focus" ? " selected" : ""}`,
+      class: `pill${(active ? (!ksBlocksNet ? "freeze" : (ks.suspendNonEssential ? "focus" : "lock")) : effectiveMode) === "focus" ? " selected" : ""}`,
+      disabled: active && ksBlocksNet && Boolean(ks.suspendNonEssential),
       text: "Focus",
       onclick: () => {
+        if (active) {
+          if (ksBlocksNet && ks.suspendNonEssential) return;
+          sendKillSwitch({
+            durationMinutes: 1,
+            extend: false,
+            blockAllInternet: true,
+            allowEssentialApps: ksBlocksNet ? ks.allowEssentialApps !== false : true,
+            suspendNonEssential: true,
+            suspendScope: ks.suspendNonEssential ? (ks.suspendScope || "CUSTOM") : "CUSTOM",
+          });
+          return;
+        }
         state.ksMode = "focus";
         requestRender();
       },
     }),
     el("button", {
       type: "button",
-      class: `pill${effectiveMode === "freeze" ? " selected" : ""}`,
+      class: `pill${(active ? (!ksBlocksNet ? "freeze" : (ks.suspendNonEssential ? "focus" : "lock")) : effectiveMode) === "freeze" ? " selected" : ""}`,
       disabled: lockedInternet,
       text: "Freeze",
       onclick: () => {
@@ -146,71 +164,202 @@ export function buildKillSwitchCard(grp) {
     }),
   ]);
 
+  const showScopeRow = active ? Boolean(ks.suspendNonEssential) : effectiveSuspend;
+  const displayedScope = active ? (ks.suspendScope || "CUSTOM") : effectiveScope;
+  const scopeRow = showScopeRow
+    ? el(
+        "div",
+        { class: "ks-controls" },
+        SCOPE_OPTIONS.map(([val, label]) => {
+          const rank = SCOPE_RANK[val] || 0;
+          const disabled = rank < activeScopeRank;
+          return el("button", {
+            type: "button",
+            class: `pill${displayedScope === val ? " selected" : ""}`,
+            disabled,
+            text: label,
+            onclick: () => {
+              if (disabled) return;
+              if (active) {
+                if (rank === activeScopeRank) return;
+                sendKillSwitch({
+                  durationMinutes: 1,
+                  extend: false,
+                  blockAllInternet: ksBlocksNet,
+                  allowEssentialApps: ksBlocksNet ? ks.allowEssentialApps !== false : true,
+                  suspendNonEssential: true,
+                  suspendScope: val,
+                });
+                return;
+              }
+              state.ksScope = val;
+              requestRender();
+            },
+          });
+        })
+      )
+    : null;
+
+  const essChecked = active ? (ksBlocksNet ? ks.allowEssentialApps !== false : true) : effectiveAllowEss;
   const essInput = el("input", {
     type: "checkbox",
-    checked: effectiveAllowEss,
+    checked: essChecked,
     disabled: lockedNoEssential,
     onchange: () => {
       if (lockedNoEssential) {
-        essInput.checked = effectiveAllowEss;
+        essInput.checked = essChecked;
+        return;
+      }
+      if (active) {
+        if (essInput.checked) {
+          essInput.checked = false;
+          return;
+        }
+        sendKillSwitch({
+          durationMinutes: 1,
+          extend: false,
+          blockAllInternet: true,
+          allowEssentialApps: false,
+          suspendNonEssential: Boolean(ks.suspendNonEssential),
+          suspendScope: ks.suspendNonEssential ? (ks.suspendScope || "CUSTOM") : "CUSTOM",
+        });
         return;
       }
       state.ksAllowEssential = essInput.checked;
       requestRender();
     },
   });
-  const essRow = effectiveBlockNet
+  const essRow = (active ? ksBlocksNet : effectiveBlockNet)
     ? el("div", { class: `setting-row${lockedNoEssential ? " disabled" : ""}` }, [
         el("span", { text: "Essential" }),
         el("label", { class: "switch" }, [essInput, el("span", { class: "slider" })]),
       ])
     : null;
 
-  let idleActionLabel = "Lock";
-  if (effectiveMode === "freeze") idleActionLabel = "Freeze";
-  else if (effectiveMode === "focus") idleActionLabel = effectiveAllowEss ? "Focus" : "Blackout";
+  let durationSection;
+  let actionSection;
+  if (active) {
+    const extPresets = el(
+      "div",
+      { class: "ks-extend-row" },
+      EXTEND_PRESETS.map((mins) =>
+        el("button", {
+          type: "button",
+          class: "preset-btn",
+          text: `+${formatMinutes(mins)}`,
+          onclick: () => sendKillSwitch(activeCurrentPayload(mins, true)),
+        })
+      )
+    );
+    const extParsed = state.ksExtendCustom === "" ? null : Number(state.ksExtendCustom);
+    const extValid = Number.isInteger(extParsed) && extParsed >= 1 && extParsed <= MAX_KILL_SWITCH_MINUTES;
+    const extBtn = el("button", {
+      type: "button",
+      class: "btn btn-danger-outline",
+      disabled: !extValid,
+      text: "Extend",
+      onclick: async () => {
+        const mins = Number(state.ksExtendCustom);
+        if (!Number.isInteger(mins) || mins < 1 || mins > MAX_KILL_SWITCH_MINUTES) return;
+        state.ksExtendCustom = "";
+        await sendKillSwitch(activeCurrentPayload(mins, true));
+      },
+    });
+    const { box: extCustomBox } = buildCustomNumericBox({
+      value: state.ksExtendCustom,
+      placeholder: "min",
+      suffix: "m",
+      maxDigits: 5,
+      isValid: (n) => Number.isInteger(n) && n >= 1 && n <= MAX_KILL_SWITCH_MINUTES,
+      onChange: (digits, valid) => {
+        state.ksExtendCustom = digits;
+        extBtn.disabled = digits === "" || !valid;
+      },
+    });
+    durationSection = extPresets;
+    actionSection = el("div", { class: "ks-extend-custom" }, [extCustomBox, extBtn]);
+  } else {
+    const presetRow = el("div", { class: "preset-row" });
+    for (const mins of KS_PRESETS) {
+      const selected = state.ksCustom === "" && state.ksMinutes === mins;
+      presetRow.appendChild(
+        el("button", {
+          type: "button",
+          class: `preset-btn${selected ? " selected" : ""}`,
+          text: formatMinutes(mins),
+          onclick: () => {
+            state.ksMinutes = mins;
+            state.ksCustom = "";
+            requestRender();
+          },
+        })
+      );
+    }
 
-  const engageBtn = el("button", {
-    type: "button",
-    class: `btn full${active ? " btn-danger-outline" : " btn-primary"}`,
-    disabled: !targetValid,
-    text: active ? "Extend / Tighten" : idleActionLabel,
-    onclick: async () => {
-      try {
-        const res = await api("POST", `/v2/admin/groups/${encodeURIComponent(grp.id)}/kill-switch`, {
+    let idleActionLabel = "Lock";
+    if (effectiveMode === "freeze") idleActionLabel = "Freeze";
+    else if (effectiveMode === "focus") idleActionLabel = effectiveAllowEss ? "Focus" : "Blackout";
+
+    const engageBtn = el("button", {
+      type: "button",
+      class: "btn full btn-primary",
+      disabled: !targetValid,
+      text: idleActionLabel,
+      onclick: () =>
+        sendKillSwitch({
           durationMinutes: targetMins,
+          extend: false,
           blockAllInternet: effectiveBlockNet,
           allowEssentialApps: effectiveAllowEss,
           suspendNonEssential: effectiveSuspend,
-        });
-        handleMutationFeedback(res);
-        await refreshAll(true);
-      } catch (err) {
-        toast(err.message, true);
-      }
-    },
-  });
+          suspendScope: effectiveScope,
+        }),
+    });
+
+    const { box: customBox } = buildCustomNumericBox({
+      value: state.ksCustom,
+      placeholder: "min",
+      suffix: "m",
+      maxDigits: 5,
+      isValid: (n) => Number.isInteger(n) && n >= 1 && n <= MAX_KILL_SWITCH_MINUTES,
+      onChange: (digits, valid) => {
+        state.ksCustom = digits;
+        presetRow.querySelectorAll(".preset-btn").forEach((b) => b.classList.remove("selected"));
+        if (digits === "") {
+          presetRow.querySelectorAll(".preset-btn").forEach((b, idx) => {
+            if (KS_PRESETS[idx] === state.ksMinutes) b.classList.add("selected");
+          });
+        }
+        engageBtn.disabled = !valid;
+      },
+    });
+    presetRow.appendChild(customBox);
+    durationSection = presetRow;
+    actionSection = engageBtn;
+  }
 
   return el("div", { class: "card" }, [
     el("div", { class: "row-between" }, [
-      el("span", { class: "card-title", text: "Kill Switch" }),
+      el("span", { class: "card-title", text: "Quick Lock" }),
       headerRight,
     ]),
     metaParts.length > 0 ? el("div", { class: "ks-meta xs muted", text: metaParts.join(" · ") }) : null,
-    presetRow,
     controls,
+    scopeRow,
     essRow,
-    engageBtn,
+    durationSection,
+    actionSection,
   ]);
 }
 
-export function buildRestrictedCard(grp) {
-  const count = (grp.policy.restrictedPackages || []).length;
-  return el("div", { class: "card card-compact" }, [
+export function buildAppsCard(grp) {
+  const restrictedCount = (grp.policy.restrictedPackages || []).length;
+  const suspendedCount = (grp.policy.suspendedPackages || []).length;
+  return el("div", { class: "card card-compact", style: "gap:6px" }, [
     el("div", { class: "row-between", style: "padding:2px 0" }, [
       el("div", { class: "row", style: "gap:6px" }, [
-        el("span", { style: "font-size:13px;font-weight:500", text: "Restricted" }),
-        el("span", { class: "xs mono dim", text: String(count) }),
+        el("span", { style: "font-size:13px;font-weight:500", text: "Restrict" }),
+        el("span", { class: "xs mono dim", text: String(restrictedCount) }),
       ]),
       el("button", {
         type: "button",
@@ -219,16 +368,11 @@ export function buildRestrictedCard(grp) {
         onclick: () => openRestrictedModal(grp),
       }),
     ]),
-  ]);
-}
-
-export function buildSuspendedCard(grp) {
-  const count = (grp.policy.suspendedPackages || []).length;
-  return el("div", { class: "card card-compact" }, [
+    el("hr", { class: "divider" }),
     el("div", { class: "row-between", style: "padding:2px 0" }, [
       el("div", { class: "row", style: "gap:6px" }, [
         el("span", { style: "font-size:13px;font-weight:500", text: "Suspend" }),
-        el("span", { class: "xs mono dim", text: String(count) }),
+        el("span", { class: "xs mono dim", text: String(suspendedCount) }),
       ]),
       el("button", {
         type: "button",

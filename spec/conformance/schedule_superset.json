@@ -94,5 +94,29 @@
     "old": { "id": "s", "name": "S", "enabled": true, "daysOfWeek": [1], "startMin": 540, "endMin": 1020, "blockAllInternet": false, "allowEssentialApps": false, "suspendNonEssential": true, "blockedPackages": [], "expiresAtMs": 1800000000000, "updatedAtMs": 0 },
     "updated": { "id": "s", "name": "S", "enabled": true, "daysOfWeek": [1], "startMin": 540, "endMin": 1020, "blockAllInternet": false, "allowEssentialApps": true, "suspendNonEssential": true, "blockedPackages": [], "expiresAtMs": 1800000000000, "updatedAtMs": 0 },
     "expectedSuperset": true
+  },
+  {
+    "name": "suspendScope_custom_to_non_essential_tightens",
+    "old": { "id": "s", "name": "S", "enabled": true, "daysOfWeek": [1], "startMin": 540, "endMin": 1020, "blockAllInternet": false, "allowEssentialApps": true, "suspendNonEssential": true, "suspendScope": "CUSTOM", "blockedPackages": [], "expiresAtMs": 1800000000000, "updatedAtMs": 0 },
+    "updated": { "id": "s", "name": "S", "enabled": true, "daysOfWeek": [1], "startMin": 540, "endMin": 1020, "blockAllInternet": false, "allowEssentialApps": true, "suspendNonEssential": true, "suspendScope": "NON_ESSENTIAL", "blockedPackages": [], "expiresAtMs": 1800000000000, "updatedAtMs": 0 },
+    "expectedSuperset": true
+  },
+  {
+    "name": "suspendScope_non_essential_to_all_tightens",
+    "old": { "id": "s", "name": "S", "enabled": true, "daysOfWeek": [1], "startMin": 540, "endMin": 1020, "blockAllInternet": false, "allowEssentialApps": true, "suspendNonEssential": true, "suspendScope": "NON_ESSENTIAL", "blockedPackages": [], "expiresAtMs": 1800000000000, "updatedAtMs": 0 },
+    "updated": { "id": "s", "name": "S", "enabled": true, "daysOfWeek": [1], "startMin": 540, "endMin": 1020, "blockAllInternet": false, "allowEssentialApps": true, "suspendNonEssential": true, "suspendScope": "ALL", "blockedPackages": [], "expiresAtMs": 1800000000000, "updatedAtMs": 0 },
+    "expectedSuperset": true
+  },
+  {
+    "name": "suspendScope_all_to_non_essential_loosens",
+    "old": { "id": "s", "name": "S", "enabled": true, "daysOfWeek": [1], "startMin": 540, "endMin": 1020, "blockAllInternet": false, "allowEssentialApps": true, "suspendNonEssential": true, "suspendScope": "ALL", "blockedPackages": [], "expiresAtMs": 1800000000000, "updatedAtMs": 0 },
+    "updated": { "id": "s", "name": "S", "enabled": true, "daysOfWeek": [1], "startMin": 540, "endMin": 1020, "blockAllInternet": false, "allowEssentialApps": true, "suspendNonEssential": true, "suspendScope": "NON_ESSENTIAL", "blockedPackages": [], "expiresAtMs": 1800000000000, "updatedAtMs": 0 },
+    "expectedSuperset": false
+  },
+  {
+    "name": "suspendScope_ignored_when_suspendNonEssential_false",
+    "old": { "id": "s", "name": "S", "enabled": true, "daysOfWeek": [1], "startMin": 540, "endMin": 1020, "blockAllInternet": true, "allowEssentialApps": true, "suspendNonEssential": false, "suspendScope": "ALL", "blockedPackages": [], "expiresAtMs": 1800000000000, "updatedAtMs": 0 },
+    "updated": { "id": "s", "name": "S", "enabled": true, "daysOfWeek": [1], "startMin": 540, "endMin": 1020, "blockAllInternet": true, "allowEssentialApps": true, "suspendNonEssential": false, "suspendScope": "CUSTOM", "blockedPackages": [], "expiresAtMs": 1800000000000, "updatedAtMs": 0 },
+    "expectedSuperset": true
   }
 ]

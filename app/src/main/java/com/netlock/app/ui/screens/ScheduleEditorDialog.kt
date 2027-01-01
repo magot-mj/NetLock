@@ -305,6 +305,7 @@ internal fun ScheduleEditorDialog(
                         customExpiryText = it
                         expiryTouched = true
                     },
+                    placeholder = "days",
                     unitSuffix = "d",
                     maxDigits = 2,
                     formatPreset = { "${it}d" },

@@ -559,18 +559,18 @@ func TestGroupRemoteKillSwitchExtendOnlyAndExpiry(t *testing.T) {
 	t0 := vancouverTime(t, 2026, 12, 15, 12, 0).UnixMilli()
 
 	// Reject invalid durations and no-op mode.
-	if _, err := RequestGroupKillSwitch(state, g, 0, true, true, false, "bad", "hub:cli", t0); err == nil {
+	if _, err := RequestGroupKillSwitch(state, g, 0, false, true, true, false, model.SuspendModeCustom, "bad", "hub:cli", t0); err == nil {
 		t.Fatalf("expected error for 0m duration")
 	}
-	if _, err := RequestGroupKillSwitch(state, g, model.MaxKillSwitchMinutes+1, true, true, false, "bad", "hub:cli", t0); err == nil {
+	if _, err := RequestGroupKillSwitch(state, g, model.MaxKillSwitchMinutes+1, false, true, true, false, model.SuspendModeCustom, "bad", "hub:cli", t0); err == nil {
 		t.Fatalf("expected error for >30d duration")
 	}
-	if _, err := RequestGroupKillSwitch(state, g, 30, false, true, false, "bad", "hub:cli", t0); err == nil {
+	if _, err := RequestGroupKillSwitch(state, g, 30, false, false, true, false, model.SuspendModeCustom, "bad", "hub:cli", t0); err == nil {
 		t.Fatalf("expected error when both blockAllInternet and suspendNonEssential are false")
 	}
 
 	// Engage 60m normal kill switch.
-	out, err := RequestGroupKillSwitch(state, g, 60, true, true, false, "Kill Switch", "hub:cli", t0)
+	out, err := RequestGroupKillSwitch(state, g, 60, false, true, true, false, model.SuspendModeCustom, "Kill Switch", "hub:cli", t0)
 	if err != nil || out.Status != "applied" {
 		t.Fatalf("engage 60m failed: %+v err=%v", out, err)
 	}
@@ -580,19 +580,19 @@ func TestGroupRemoteKillSwitchExtendOnlyAndExpiry(t *testing.T) {
 	}
 
 	// Shorter duration with same/looser flags -> unchanged, never shortens.
-	sameOut, err := RequestGroupKillSwitch(state, g, 30, true, true, false, "Shorter", "hub:cli", t0+1000)
+	sameOut, err := RequestGroupKillSwitch(state, g, 30, false, true, true, false, model.SuspendModeCustom, "Shorter", "hub:cli", t0+1000)
 	if err != nil || sameOut.Status != "unchanged" || g.Policy.RemoteKillSwitch.ExpiresAtMs != end60 {
 		t.Fatalf("expected unchanged on shorter duration, got %+v ks=%+v err=%v", sameOut, g.Policy.RemoteKillSwitch, err)
 	}
 
 	// Shorter duration with stricter flags (deep focus suspendNonEssential=true) tightens flag without shortening deadline.
-	tightOut, err := RequestGroupKillSwitch(state, g, 30, true, true, true, "Deep Focus", "hub:cli", t0+2000)
+	tightOut, err := RequestGroupKillSwitch(state, g, 30, false, true, true, true, model.SuspendModeCustom, "Deep Focus", "hub:cli", t0+2000)
 	if err != nil || tightOut.Status != "applied" || g.Policy.RemoteKillSwitch.ExpiresAtMs != end60 || !g.Policy.RemoteKillSwitch.SuspendNonEssential {
 		t.Fatalf("expected one-way flag tighten keeping end60, got %+v ks=%+v err=%v", tightOut, g.Policy.RemoteKillSwitch, err)
 	}
 
 	// Longer duration extends deadline while keeping suspendNonEssential=true (cannot loosen back to false).
-	extOut, err := RequestGroupKillSwitch(state, g, 120, true, true, false, "Extend", "hub:cli", t0+3000)
+	extOut, err := RequestGroupKillSwitch(state, g, 120, false, true, true, false, model.SuspendModeCustom, "Extend", "hub:cli", t0+3000)
 	if err != nil || extOut.Status != "applied" || g.Policy.RemoteKillSwitch.ExpiresAtMs != t0+3000+120*60_000 || !g.Policy.RemoteKillSwitch.SuspendNonEssential {
 		t.Fatalf("expected extended deadline keeping suspendNonEssential=true, got %+v ks=%+v err=%v", extOut, g.Policy.RemoteKillSwitch, err)
 	}
@@ -616,7 +616,7 @@ func TestGroupRemoteKillSwitchFreezeAndBlackoutTransitions(t *testing.T) {
 	t0 := vancouverTime(t, 2026, 12, 15, 12, 0).UnixMilli()
 
 	// Engage 60m Freeze (internet stays ON, suspend ON).
-	out, err := RequestGroupKillSwitch(state, g, 60, false, false, true, "Freeze", "hub:cli", t0)
+	out, err := RequestGroupKillSwitch(state, g, 60, false, false, false, true, model.SuspendModeCustom, "Freeze", "hub:cli", t0)
 	if err != nil || out.Status != "applied" {
 		t.Fatalf("engage freeze failed: %+v err=%v", out, err)
 	}
@@ -626,7 +626,7 @@ func TestGroupRemoteKillSwitchFreezeAndBlackoutTransitions(t *testing.T) {
 	}
 
 	// Tighten Freeze -> Lock (30m) keeps end60, upgrades blockNet=true, preserves suspend=true and allowEss=true.
-	lockOut, err := RequestGroupKillSwitch(state, g, 30, true, true, false, "Lock", "hub:cli", t0+1000)
+	lockOut, err := RequestGroupKillSwitch(state, g, 30, false, true, true, false, model.SuspendModeCustom, "Lock", "hub:cli", t0+1000)
 	if err != nil || lockOut.Status != "applied" {
 		t.Fatalf("tighten freeze->lock failed: %+v err=%v", lockOut, err)
 	}
@@ -635,9 +635,9 @@ func TestGroupRemoteKillSwitchFreezeAndBlackoutTransitions(t *testing.T) {
 	}
 
 	// Reset and test Freeze -> Blackout -> extend via Freeze (never loosens back).
-	g.Policy.RemoteKillSwitch = model.RemoteKillSwitch{}
-	_, _ = RequestGroupKillSwitch(state, g, 60, false, true, true, "Freeze", "hub:cli", t0)
-	boOut, err := RequestGroupKillSwitch(state, g, 30, true, false, true, "Blackout", "hub:cli", t0+2000)
+	g.Policy.RemoteKillSwitch = model.RemoteKillSwitch{SuspendScope: model.SuspendModeCustom}
+	_, _ = RequestGroupKillSwitch(state, g, 60, false, false, true, true, model.SuspendModeCustom, "Freeze", "hub:cli", t0)
+	boOut, err := RequestGroupKillSwitch(state, g, 30, false, true, false, true, model.SuspendModeCustom, "Blackout", "hub:cli", t0+2000)
 	if err != nil || boOut.Status != "applied" {
 		t.Fatalf("tighten freeze->blackout failed: %+v err=%v", boOut, err)
 	}
@@ -645,7 +645,7 @@ func TestGroupRemoteKillSwitchFreezeAndBlackoutTransitions(t *testing.T) {
 		t.Fatalf("unexpected state after freeze->blackout: %+v", g.Policy.RemoteKillSwitch)
 	}
 
-	extOut, err := RequestGroupKillSwitch(state, g, 120, false, true, true, "Freeze", "hub:cli", t0+3000)
+	extOut, err := RequestGroupKillSwitch(state, g, 120, false, false, true, true, model.SuspendModeCustom, "Freeze", "hub:cli", t0+3000)
 	if err != nil || extOut.Status != "applied" {
 		t.Fatalf("extend blackout via freeze failed: %+v err=%v", extOut, err)
 	}
@@ -660,8 +660,162 @@ func TestGroupRemoteKillSwitchFreezeAndBlackoutTransitions(t *testing.T) {
 		BlockAllInternet:    false,
 		AllowEssentialApps:  true,
 		SuspendNonEssential: true,
+		SuspendScope:        model.SuspendModeCustom,
 	}
 	if IsGroupPolicyStricterOrEqual(freezeOnly, g.Policy) {
 		t.Fatalf("freeze-only group must NOT be stricter than blackout group")
+	}
+}
+
+func TestKillSwitchAndScheduleSuspendScopeMonotonicity(t *testing.T) {
+	state := model.NewServerState("America/Vancouver")
+	g := state.Groups[model.DefaultGroupId]
+	g.Policy.DelayMinutes = 60
+	t0 := vancouverTime(t, 2026, 12, 15, 12, 0).UnixMilli()
+
+	// Reject invalid suspendScope and non-CUSTOM suspendScope when suspendNonEssential is false.
+	if _, err := RequestGroupKillSwitch(state, g, 30, false, true, true, true, model.SuspendMode("BOGUS"), "bad", "cli", t0); err == nil {
+		t.Fatalf("expected error for invalid suspendScope")
+	}
+	if _, err := RequestGroupKillSwitch(state, g, 30, false, true, true, false, model.SuspendModeAll, "bad", "cli", t0); err == nil {
+		t.Fatalf("expected error when suspendScope != CUSTOM and suspendNonEssential == false")
+	}
+
+	// Engage Focus with CUSTOM, tighten to NON_ESSENTIAL (shorter duration), then ALL (shorter), then extend with CUSTOM (preserves ALL).
+	out, err := RequestGroupKillSwitch(state, g, 60, false, true, true, true, model.SuspendModeCustom, "Focus", "cli", t0)
+	if err != nil || out.Status != "applied" || g.Policy.RemoteKillSwitch.SuspendScope != model.SuspendModeCustom {
+		t.Fatalf("engage CUSTOM failed: %+v ks=%+v err=%v", out, g.Policy.RemoteKillSwitch, err)
+	}
+	end60 := g.Policy.RemoteKillSwitch.ExpiresAtMs
+
+	outNE, err := RequestGroupKillSwitch(state, g, 30, false, true, true, true, model.SuspendModeNonEssential, "Focus NE", "cli", t0+1000)
+	if err != nil || outNE.Status != "applied" || g.Policy.RemoteKillSwitch.SuspendScope != model.SuspendModeNonEssential || g.Policy.RemoteKillSwitch.ExpiresAtMs != end60 {
+		t.Fatalf("tighten CUSTOM->NON_ESSENTIAL failed: %+v ks=%+v err=%v", outNE, g.Policy.RemoteKillSwitch, err)
+	}
+
+	outAll, err := RequestGroupKillSwitch(state, g, 15, false, true, true, true, model.SuspendModeAll, "Focus ALL", "cli", t0+2000)
+	if err != nil || outAll.Status != "applied" || g.Policy.RemoteKillSwitch.SuspendScope != model.SuspendModeAll || g.Policy.RemoteKillSwitch.ExpiresAtMs != end60 {
+		t.Fatalf("tighten NON_ESSENTIAL->ALL failed: %+v ks=%+v err=%v", outAll, g.Policy.RemoteKillSwitch, err)
+	}
+
+	outNoop, err := RequestGroupKillSwitch(state, g, 15, false, true, true, true, model.SuspendModeCustom, "Lower", "cli", t0+3000)
+	if err != nil || outNoop.Status != "unchanged" || g.Policy.RemoteKillSwitch.SuspendScope != model.SuspendModeAll {
+		t.Fatalf("expected unchanged on looser shorter scope: %+v ks=%+v err=%v", outNoop, g.Policy.RemoteKillSwitch, err)
+	}
+
+	outExt, err := RequestGroupKillSwitch(state, g, 120, false, true, true, true, model.SuspendModeCustom, "Extend", "cli", t0+4000)
+	if err != nil || outExt.Status != "applied" || g.Policy.RemoteKillSwitch.SuspendScope != model.SuspendModeAll {
+		t.Fatalf("expected extend to preserve ALL scope: %+v ks=%+v err=%v", outExt, g.Policy.RemoteKillSwitch, err)
+	}
+
+	// IsGroupPolicyStricterOrEqual rejects a target group with weaker kill switch suspendScope.
+	weakerKs := g.Policy.Clone()
+	weakerKs.RemoteKillSwitch.SuspendScope = model.SuspendModeNonEssential
+	if IsGroupPolicyStricterOrEqual(weakerKs, g.Policy) {
+		t.Fatalf("target kill switch NON_ESSENTIAL must NOT satisfy current ALL")
+	}
+
+	// Clear kill switch and verify schedule suspendScope tightening/loosening + cross-group check + revision bump on queue.
+	g.Policy.RemoteKillSwitch = model.RemoteKillSwitch{SuspendScope: model.SuspendModeCustom}
+	sched := model.Schedule{
+		Id: "sc", Name: "Scoped", Enabled: true,
+		DaysOfWeek: []int{1, 2, 3, 4, 5}, StartMin: 9 * 60, EndMin: 12 * 60,
+		BlockAllInternet: false, AllowEssentialApps: true,
+		SuspendNonEssential: true, SuspendScope: model.SuspendModeCustom,
+	}
+	if _, err := RequestScheduleUpsert(state, g, sched, "cli", t0); err != nil {
+		t.Fatalf("add scoped schedule failed: %v", err)
+	}
+	schedNE := g.Policy.Schedules["sc"].Clone()
+	schedNE.SuspendScope = model.SuspendModeNonEssential
+	if outS, err := RequestScheduleUpsert(state, g, schedNE, "cli", t0+1000); err != nil || outS.Status != "applied" || g.Policy.Schedules["sc"].SuspendScope != model.SuspendModeNonEssential {
+		t.Fatalf("expected schedule CUSTOM->NON_ESSENTIAL applied: %+v err=%v", outS, err)
+	}
+	schedAll := g.Policy.Schedules["sc"].Clone()
+	schedAll.SuspendScope = model.SuspendModeAll
+	if outS, err := RequestScheduleUpsert(state, g, schedAll, "cli", t0+2000); err != nil || outS.Status != "applied" || g.Policy.Schedules["sc"].SuspendScope != model.SuspendModeAll {
+		t.Fatalf("expected schedule NON_ESSENTIAL->ALL applied: %+v err=%v", outS, err)
+	}
+
+	// Cross-group check catches weaker schedule suspendScope.
+	weakerSched := g.Policy.Clone()
+	ws := weakerSched.Schedules["sc"]
+	ws.SuspendScope = model.SuspendModeNonEssential
+	weakerSched.Schedules["sc"] = ws
+	if IsGroupPolicyStricterOrEqual(weakerSched, g.Policy) {
+		t.Fatalf("target schedule NON_ESSENTIAL must NOT satisfy current ALL")
+	}
+
+	// Downgrading schedule suspendScope queues behind delay and bumps group.Revision & state.Revision.
+	revBefore := g.Revision
+	stateRevBefore := state.Revision
+	schedDown := g.Policy.Schedules["sc"].Clone()
+	schedDown.SuspendScope = model.SuspendModeCustom
+	outDown, err := RequestScheduleUpsert(state, g, schedDown, "cli", t0+3000)
+	if err != nil || outDown.Status != "queued" {
+		t.Fatalf("expected schedule ALL->CUSTOM queued: %+v err=%v", outDown, err)
+	}
+	if g.Revision != revBefore+1 || state.Revision != stateRevBefore+1 {
+		t.Fatalf("expected enqueueOrUpdate to bump revisions: grp %d->%d state %d->%d", revBefore, g.Revision, stateRevBefore, state.Revision)
+	}
+
+	// Queueing a delay decrease also bumps revisions and formats human-readable duration.
+	revBefore2 := g.Revision
+	outDelay, err := RequestDelayChange(state, g, 30, "cli", t0+4000)
+	if err != nil || outDelay.Status != "queued" {
+		t.Fatalf("expected delay decrease queued: %+v err=%v", outDelay, err)
+	}
+	if g.Revision != revBefore2+1 {
+		t.Fatalf("expected delay enqueue to bump group.Revision: %d -> %d", revBefore2, g.Revision)
+	}
+
+	// Formatted Delay summary uses hours/minutes and restricted summary uses "Restrict".
+	g2 := state.Groups[model.DefaultGroupId]
+	g2.Policy.DelayMinutes = 180
+	g2.PendingQueue = nil
+	out2h, err := RequestDelayChange(state, g2, 120, "cli", t0+5000)
+	if err != nil || out2h.Pending == nil || out2h.Pending.Summary != "Delay → 2h" {
+		t.Fatalf("expected summary 'Delay → 2h', got %+v err=%v", out2h, err)
+	}
+	out90, err := RequestDelayChange(state, g2, 90, "cli", t0+5500)
+	if err != nil || out90.Pending == nil || out90.Pending.Summary != "Delay → 1h 30m" {
+		t.Fatalf("expected summary 'Delay → 1h 30m', got %+v err=%v", out90, err)
+	}
+	g2.Policy.RestrictedPackages = []string{"com.old"}
+	outRest, err := RequestRestrictedAppsChange(state, g2, "remove", []string{"com.old"}, "cli", t0+6000)
+	if err != nil || outRest.Pending == nil || outRest.Pending.Summary != "Restrict" {
+		t.Fatalf("expected summary 'Restrict', got %+v err=%v", outRest, err)
+	}
+}
+
+func TestKillSwitchAdditiveExtendAndCap(t *testing.T) {
+	state := model.NewServerState("America/Vancouver")
+	g := state.Groups[model.DefaultGroupId]
+	t0 := vancouverTime(t, 2026, 12, 15, 12, 0).UnixMilli()
+
+	// When inactive, extend=true behaves like a fresh engage.
+	out1, err := RequestGroupKillSwitch(state, g, 60, true, true, true, false, model.SuspendModeCustom, "Lock", "web", t0)
+	if err != nil || out1.Status != "applied" || g.Policy.RemoteKillSwitch.ExpiresAtMs != t0+60*60_000 {
+		t.Fatalf("initial engage with extend=true failed: %+v ks=%+v err=%v", out1, g.Policy.RemoteKillSwitch, err)
+	}
+
+	// When active, extend=true adds 30m onto cur.ExpiresAtMs (60m -> 90m).
+	out2, err := RequestGroupKillSwitch(state, g, 30, true, true, true, false, model.SuspendModeCustom, "Extend", "web", t0+1000)
+	if err != nil || out2.Status != "applied" || g.Policy.RemoteKillSwitch.ExpiresAtMs != t0+90*60_000 {
+		t.Fatalf("additive extend failed: %+v ks=%+v err=%v", out2, g.Policy.RemoteKillSwitch, err)
+	}
+
+	// Adding more than remaining headroom caps cleanly at nowMs + MaxKillSwitchMinutes.
+	now3 := t0 + 2000
+	out3, err := RequestGroupKillSwitch(state, g, model.MaxKillSwitchMinutes, true, true, true, false, model.SuspendModeCustom, "Max", "web", now3)
+	wantCap := now3 + int64(model.MaxKillSwitchMinutes)*60_000
+	if err != nil || out3.Status != "applied" || g.Policy.RemoteKillSwitch.ExpiresAtMs != wantCap {
+		t.Fatalf("expected cap at %d, got %d status=%s err=%v", wantCap, g.Policy.RemoteKillSwitch.ExpiresAtMs, out3.Status, err)
+	}
+
+	// Already at cap with no flag/scope tightening -> unchanged.
+	out4, err := RequestGroupKillSwitch(state, g, 15, true, true, true, false, model.SuspendModeCustom, "Max", "web", now3)
+	if err != nil || out4.Status != "unchanged" {
+		t.Fatalf("expected unchanged at cap, got %+v err=%v", out4, err)
 	}
 }

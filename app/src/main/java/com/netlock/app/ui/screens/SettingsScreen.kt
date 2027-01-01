@@ -126,6 +126,11 @@ fun SettingsScreen(
         )
 
         SettingsAppsCard(
+            essentialCount = uiState.policy.allowedPackages.size,
+            restrictedCount = groupRestrictedPkgs.size,
+            suspendMode = uiState.policy.suspendMode,
+            localSuspendedCount = uiState.policy.suspendedPackages.size,
+            groupSuspendedCount = groupBlockedPkgs.size,
             onEditEssential = { showEssentialDialog = true },
             onEditSuspend = { showSuspendDialog = true }
         )
@@ -134,6 +139,7 @@ fun SettingsScreen(
             uiState = uiState,
             hardening = hardening,
             groupName = groupName,
+            groupSynced = groupSnapshot != null,
             groupHardening = groupHardening,
             groupAllowLan = groupAllowLan,
             savedDns = savedDns,
@@ -161,18 +167,20 @@ fun SettingsScreen(
     }
 
     if (showEssentialDialog) {
-        val localCount = uiState.policy.allowedPackages.size
         val restrictedCount = groupRestrictedPkgs.size
-        val dialogTitle = buildString {
-            append("Essential · $localCount")
-            if (restrictedCount > 0) {
-                append(" · $restrictedCount restricted")
+        val buildEssentialTitle: (Int) -> String = { count ->
+            buildString {
+                append("Essential · $count")
+                if (restrictedCount > 0) {
+                    append(" · $restrictedCount restricted")
+                }
             }
         }
         AppPickerDialog(
             apps = uiState.installedApps,
             selected = uiState.policy.allowedPackages,
-            title = dialogTitle,
+            title = buildEssentialTitle(uiState.policy.allowedPackages.size),
+            titleBuilder = buildEssentialTitle,
             onDismiss = { showEssentialDialog = false },
             onConfirm = {
                 showEssentialDialog = false

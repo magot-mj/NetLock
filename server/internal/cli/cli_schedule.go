@@ -39,9 +39,32 @@ func runSchedule(c *Client, args []string, asJSON bool, out io.Writer) error {
 		sort.Strings(ids)
 		for _, id := range ids {
 			s := grp.Policy.Schedules[id]
-			fmt.Fprintf(out, "%-12s  name=%q  enabled=%v  %02d:%02d-%02d:%02d  days=%v  internet=%v  essential=%v  suspend=%v  apps=%d  expires=%s\n",
-				s.Id, s.Name, s.Enabled, s.StartMin/60, s.StartMin%60, s.EndMin/60, s.EndMin%60,
-				s.DaysOfWeek, s.BlockAllInternet, s.AllowEssentialApps, s.SuspendNonEssential, len(s.BlockedPackages), formatDateMs(s.ExpiresAtMs))
+			scope := s.SuspendScope
+			if scope == "" {
+				scope = model.SuspendModeCustom
+			}
+			window := "24h"
+			if s.StartMin != s.EndMin {
+				window = fmt.Sprintf("%02d:%02d-%02d:%02d", s.StartMin/60, s.StartMin%60, s.EndMin/60, s.EndMin%60)
+			}
+			mode := "lock"
+			switch {
+			case s.BlockAllInternet && s.SuspendNonEssential && !s.AllowEssentialApps:
+				mode = "blackout"
+			case s.BlockAllInternet && s.SuspendNonEssential:
+				mode = "focus"
+			case !s.BlockAllInternet && s.SuspendNonEssential:
+				mode = "freeze"
+			}
+			extra := ""
+			if mode == "lock" && !s.AllowEssentialApps {
+				extra += "  essential=false"
+			}
+			if s.SuspendNonEssential {
+				extra += fmt.Sprintf("  scope=%s", scope)
+			}
+			fmt.Fprintf(out, "%-12s  name=%q  enabled=%v  %s  days=%v  mode=%s%s  apps=%d  expires=%s\n",
+				s.Id, s.Name, s.Enabled, window, s.DaysOfWeek, mode, extra, len(s.BlockedPackages), formatDateMs(s.ExpiresAtMs))
 		}
 		return nil
 
@@ -53,9 +76,12 @@ func runSchedule(c *Client, args []string, asJSON bool, out io.Writer) error {
 		daysRaw := fs.String("days", "", "Days (daily, weekdays, weekends, mon,tue,... or 1,2,...)")
 		startRaw := fs.String("start", "", "Start time HH:MM")
 		endRaw := fs.String("end", "", "End time HH:MM")
-		internet := fs.Bool("internet", true, "Block whole internet")
-		essential := fs.Bool("essential", true, "Allow essential apps during internet block")
-		suspendOthers := fs.Bool("suspend-others", false, "Suspend all non-essential apps while active")
+		lockF := fs.Bool("lock", false, "Block internet only (default)")
+		focus := fs.Bool("focus", false, "Block internet and suspend apps")
+		blackout := fs.Bool("blackout", false, "Block all internet (including essential) and suspend apps")
+		freeze := fs.Bool("freeze", false, "Suspend apps without blocking internet")
+		noEssential := fs.Bool("no-essential", false, "Block essential apps as well")
+		scopeRaw := fs.String("scope", "custom", "Suspend scope for --focus/--blackout/--freeze (custom, non-essential, all)")
 		appsRaw := fs.String("apps", "", "Comma-separated blocked package names")
 		enabled := fs.Bool("enabled", true, "Schedule enabled")
 		expiresDays := fs.Int("expires-days", model.DefaultScheduleExpiryDays, "Expiry duration in days (1..90)")
@@ -111,15 +137,18 @@ func runSchedule(c *Client, args []string, asJSON bool, out io.Writer) error {
 				}
 				sched.EndMin = endMin
 			}
-			if visited["internet"] {
-				sched.BlockAllInternet = *internet
+			blockNet, allowEss, suspend, parsedScope, err := resolveModeFlags(
+				*lockF, *focus, *blackout, *freeze, *noEssential, *scopeRaw,
+				true, visited,
+				sched.BlockAllInternet, sched.AllowEssentialApps, sched.SuspendNonEssential, sched.SuspendScope,
+			)
+			if err != nil {
+				return err
 			}
-			if visited["essential"] {
-				sched.AllowEssentialApps = *essential
-			}
-			if visited["suspend-others"] {
-				sched.SuspendNonEssential = *suspendOthers
-			}
+			sched.BlockAllInternet = blockNet
+			sched.AllowEssentialApps = allowEss
+			sched.SuspendNonEssential = suspend
+			sched.SuspendScope = parsedScope
 			if visited["apps"] {
 				if strings.TrimSpace(*appsRaw) == "" {
 					sched.BlockedPackages = []string{}
@@ -157,6 +186,14 @@ func runSchedule(c *Client, args []string, asJSON bool, out io.Writer) error {
 			if visited["expires-days"] {
 				expMs = time.Now().UnixMilli() + int64(*expiresDays)*model.DayMs
 			}
+			blockNet, allowEss, suspend, parsedScope, err := resolveModeFlags(
+				*lockF, *focus, *blackout, *freeze, *noEssential, *scopeRaw,
+				false, visited,
+				true, true, false, model.SuspendModeCustom,
+			)
+			if err != nil {
+				return err
+			}
 			sched = model.Schedule{
 				Id:                  strings.TrimSpace(*id),
 				Name:                strings.TrimSpace(*name),
@@ -164,9 +201,10 @@ func runSchedule(c *Client, args []string, asJSON bool, out io.Writer) error {
 				DaysOfWeek:          days,
 				StartMin:            startMin,
 				EndMin:              endMin,
-				BlockAllInternet:    *internet,
-				AllowEssentialApps:  *essential,
-				SuspendNonEssential: *suspendOthers,
+				BlockAllInternet:    blockNet,
+				AllowEssentialApps:  allowEss,
+				SuspendNonEssential: suspend,
+				SuspendScope:        parsedScope,
 				BlockedPackages:     blocked,
 				ExpiresAtMs:         expMs,
 			}

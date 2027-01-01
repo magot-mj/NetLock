@@ -266,7 +266,7 @@ func expireRemoteKillSwitch(state *model.ServerState, group *model.Group, nowMs 
 	if ks.ExpiresAtMs <= 0 || nowMs < ks.ExpiresAtMs {
 		return nil
 	}
-	group.Policy.RemoteKillSwitch = model.RemoteKillSwitch{}
+	group.Policy.RemoteKillSwitch = model.RemoteKillSwitch{SuspendScope: model.SuspendModeCustom}
 	group.Revision++
 	state.Revision++
 	return []model.AuditEvent{{

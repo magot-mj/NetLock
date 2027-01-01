@@ -58,19 +58,19 @@ object SyncManager {
             }
 
             if (!cfg.enabled || cfg.serverUrl.isBlank()) {
-                return SyncRunResult.Skipped("Sync disabled or server URL not configured.")
+                return SyncRunResult.Skipped("Sync not configured")
             }
 
             if (eval.blockAllInternet) {
                 repo.update { current ->
-                    val status = "Paused (Blackhole VPN active)"
+                    val status = "Paused"
                     if (current.syncConfig.lastSyncStatus != status) {
                         current.copy(syncConfig = current.syncConfig.copy(lastSyncStatus = status))
                     } else {
                         current
                     }
                 }
-                return SyncRunResult.Skipped("Paused while internet is locked.")
+                return SyncRunResult.Skipped("Sync paused")
             }
 
             val existingSnapshot = policy.groupSnapshot
@@ -97,7 +97,7 @@ object SyncManager {
                         current.copy(
                             syncConfig = current.syncConfig.copy(
                                 lastSyncEpochMs = nowMs,
-                                lastSyncStatus = "${existingSnapshot.groupName} • rev ${hb.groupRevision}"
+                                lastSyncStatus = "${existingSnapshot.groupName} · ${hb.groupRevision}"
                             )
                         )
                     }
@@ -131,7 +131,7 @@ object SyncManager {
                         syncResult.updatedPolicy
                     }
                     PolicyEnforcer.reconcile(appContext)
-                    captured ?: SyncRunResult.Failed("Group sync produced no result.")
+                    captured ?: SyncRunResult.Failed("Sync failed")
                 },
                 onFailure = { err ->
                     val msg = err.message ?: err.javaClass.simpleName

@@ -1,7 +1,9 @@
 package api
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -700,7 +702,7 @@ func TestDeviceOnlyHandlerAndHubFacade(t *testing.T) {
 	dh := srv.DeviceHandler()
 	h := srv.Handler()
 
-	// Device-only handler serves /health and /v2/device/policy, rejects admin/web/hub.
+	// Device-only handler serves /health, /v2/device/policy, and /v2/device/events; rejects admin/web/hub.
 	for _, tc := range []struct {
 		method string
 		path   string
@@ -708,6 +710,7 @@ func TestDeviceOnlyHandlerAndHubFacade(t *testing.T) {
 	}{
 		{http.MethodGet, "/health", http.StatusOK},
 		{http.MethodGet, "/v2/device/policy?deviceId=dev-1&name=s23", http.StatusOK},
+		{http.MethodGet, "/v2/device/events", http.StatusBadRequest},
 		{http.MethodGet, "/", http.StatusNotFound},
 		{http.MethodGet, "/v2/admin/status", http.StatusNotFound},
 		{http.MethodGet, "/hub/manifest", http.StatusNotFound},
@@ -742,16 +745,33 @@ func TestDeviceOnlyHandlerAndHubFacade(t *testing.T) {
 		t.Fatalf("create group study = %d, want 201", code)
 	}
 
-	// GET /hub/manifest returns id=netlock with 7 RO + 6 all + 6 default + 6 study = 25 entities.
+	// GET /hub/manifest returns id=netlock with 8 RO + 12 all + 12 default + 12 study = 44 entities.
 	var manifest hubManifest
-	if code := doJSON(t, h, http.MethodGet, "/hub/manifest", loopbackPeer, "", "", nil, &manifest); code != http.StatusOK {
-		t.Fatalf("GET /hub/manifest = %d, want 200", code)
+	reqManifest := httptest.NewRequest(http.MethodGet, "/hub/manifest", nil)
+	reqManifest.RemoteAddr = loopbackPeer
+	recManifest := httptest.NewRecorder()
+	h.ServeHTTP(recManifest, reqManifest)
+	if recManifest.Code != http.StatusOK {
+		t.Fatalf("GET /hub/manifest = %d, want 200", recManifest.Code)
 	}
-	if manifest.Id != "netlock" || len(manifest.Entities) != 7+6+6+6 {
-		t.Fatalf("manifest = %+v, want id=netlock with 25 entities (7 ro + 6 all + 6 default + 6 study)", manifest)
+	rawManifest := recManifest.Body.String()
+	if err := json.Unmarshal(recManifest.Body.Bytes(), &manifest); err != nil {
+		t.Fatalf("decode manifest: %v", err)
 	}
-	var sawDefaultLock, sawDefaultBlackout, sawDefaultFreeze, sawYouTube, sawMapsLabel, sawNotesFallback, sawStudyYouTube, sawStudyMaps, sawSuspendActive bool
+	if manifest.Id != "netlock" || len(manifest.Entities) != 8+12+12+12 {
+		t.Fatalf("manifest = %+v, want id=netlock with 44 entities (8 ro + 12 all + 12 default + 12 study)", manifest)
+	}
+	if !strings.Contains(rawManifest, `"neq":0`) {
+		t.Fatalf("manifest missing serialized \"neq\":0 in visibleWhen: %s", rawManifest)
+	}
+	var sawMode, sawDefaultLock, sawDefaultFocusAll, sawDefaultBlackoutCustom, sawDefaultFreezeNE, sawYouTube, sawMapsLabel, sawNotesFallback, sawStudyYouTube, sawStudyMaps, sawSuspendActive bool
 	for _, ent := range manifest.Entities {
+		if ent.Prominence == "header" {
+			t.Fatalf("unexpected header entity in manifest (should leave header free for Open button): %s", ent.Id)
+		}
+		if ent.Id == "mode" && ent.Type == "enum" && ent.Prominence == "primary" {
+			sawMode = true
+		}
 		if strings.HasPrefix(ent.Id, "device.") || strings.HasPrefix(ent.Id, "group.") {
 			t.Fatalf("unexpected prefixed entity in manifest: %s", ent.Id)
 		}
@@ -764,11 +784,17 @@ func TestDeviceOnlyHandlerAndHubFacade(t *testing.T) {
 				t.Fatalf("unexpected pathLabels for default.lock: %v", ent.PathLabels)
 			}
 		}
-		if ent.Id == "default.blackout" {
-			sawDefaultBlackout = true
+		if ent.Id == "default.focus.all" {
+			sawDefaultFocusAll = true
+			if ent.Label != "All" || len(ent.PathLabels) != 3 || ent.PathLabels[0] != "Default" || ent.PathLabels[1] != "Focus" || ent.PathLabels[2] != "All" {
+				t.Fatalf("unexpected default.focus.all entity: %+v", ent)
+			}
 		}
-		if ent.Id == "default.freeze" {
-			sawDefaultFreeze = true
+		if ent.Id == "default.blackout.custom" {
+			sawDefaultBlackoutCustom = true
+		}
+		if ent.Id == "default.freeze.non_essential" {
+			sawDefaultFreezeNE = true
 		}
 		if ent.Id == "default.suspend" {
 			for _, opt := range ent.Options {
@@ -802,9 +828,9 @@ func TestDeviceOnlyHandlerAndHubFacade(t *testing.T) {
 			}
 		}
 	}
-	if !sawDefaultLock || !sawDefaultBlackout || !sawDefaultFreeze || !sawSuspendActive || !sawYouTube || !sawMapsLabel || !sawNotesFallback || !sawStudyYouTube || !sawStudyMaps {
-		t.Fatalf("manifest check failed: lock=%v blackout=%v freeze=%v suspActive=%v yt=%v maps=%v notes=%v studyYt=%v studyMaps=%v",
-			sawDefaultLock, sawDefaultBlackout, sawDefaultFreeze, sawSuspendActive, sawYouTube, sawMapsLabel, sawNotesFallback, sawStudyYouTube, sawStudyMaps)
+	if !sawMode || !sawDefaultLock || !sawDefaultFocusAll || !sawDefaultBlackoutCustom || !sawDefaultFreezeNE || !sawSuspendActive || !sawYouTube || !sawMapsLabel || !sawNotesFallback || !sawStudyYouTube || !sawStudyMaps {
+		t.Fatalf("manifest check failed: mode=%v lock=%v focusAll=%v blackout=%v freezeNE=%v suspActive=%v yt=%v maps=%v notes=%v studyYt=%v studyMaps=%v",
+			sawMode, sawDefaultLock, sawDefaultFocusAll, sawDefaultBlackoutCustom, sawDefaultFreezeNE, sawSuspendActive, sawYouTube, sawMapsLabel, sawNotesFallback, sawStudyYouTube, sawStudyMaps)
 	}
 
 	// Reserved group ID "all" must be rejected.
@@ -816,7 +842,7 @@ func TestDeviceOnlyHandlerAndHubFacade(t *testing.T) {
 	if code := doJSON(t, h, http.MethodGet, "/hub/state", loopbackPeer, "", "", nil, &st); code != http.StatusOK {
 		t.Fatalf("GET /hub/state = %d, want 200", code)
 	}
-	if st.Values["devices_total"] != float64(1) || st.Values["groups_total"] != float64(2) || st.Values["internet_blocked"] != false || st.Values["suspend_active"] != false || st.Values["kill_switch_min_left"] != float64(0) {
+	if st.Values["mode"] != "unlocked" || st.Values["devices_total"] != float64(1) || st.Values["groups_total"] != float64(2) || st.Values["internet_blocked"] != false || st.Values["suspend_active"] != false || st.Values["kill_switch_min_left"] != float64(0) {
 		t.Fatalf("unexpected initial hub state values: %+v", st.Values)
 	}
 
@@ -871,32 +897,43 @@ func TestDeviceOnlyHandlerAndHubFacade(t *testing.T) {
 	if !cmdRes.Ok || cmdRes.Outcome != "applied" {
 		t.Fatalf("restrict failed: %+v", cmdRes)
 	}
-	// Freeze keeps internet_blocked=false and sets suspend_active=true.
-	doJSON(t, h, http.MethodPost, "/hub/command", loopbackPeer, "", "", hubCommandRequest{Entity: "default.freeze", Value: 30}, &cmdRes)
-	if !cmdRes.Ok || cmdRes.Outcome != "applied" || cmdRes.State.Values["internet_blocked"] != false || cmdRes.State.Values["suspend_active"] != true || cmdRes.State.Values["kill_switch_min_left"] != float64(30) {
+	// Freeze with non_essential scope keeps internet_blocked=false and sets suspend_active=true.
+	doJSON(t, h, http.MethodPost, "/hub/command", loopbackPeer, "", "", hubCommandRequest{Entity: "default.freeze.non_essential", Value: 30}, &cmdRes)
+	if !cmdRes.Ok || cmdRes.Outcome != "applied" || cmdRes.State.Values["mode"] != "freeze" || cmdRes.State.Values["internet_blocked"] != false || cmdRes.State.Values["suspend_active"] != true || cmdRes.State.Values["kill_switch_min_left"] != float64(30) {
 		t.Fatalf("freeze failed: %+v", cmdRes)
 	}
 	var freezeGrp model.Group
 	doJSON(t, h, http.MethodGet, "/v2/admin/groups/default", loopbackPeer, "", "", nil, &freezeGrp)
-	if freezeGrp.Policy.RemoteKillSwitch.BlockAllInternet || !freezeGrp.Policy.RemoteKillSwitch.SuspendNonEssential || !freezeGrp.Policy.RemoteKillSwitch.AllowEssentialApps {
+	if freezeGrp.Policy.RemoteKillSwitch.BlockAllInternet || !freezeGrp.Policy.RemoteKillSwitch.SuspendNonEssential || !freezeGrp.Policy.RemoteKillSwitch.AllowEssentialApps || freezeGrp.Policy.RemoteKillSwitch.SuspendScope != model.SuspendModeNonEssential {
 		t.Fatalf("freeze flags unexpected: %+v", freezeGrp.Policy.RemoteKillSwitch)
 	}
 
-	// Blackout upgrades Freeze to blockAllInternet=true, allowEssentialApps=false, suspendNonEssential=true.
-	doJSON(t, h, http.MethodPost, "/hub/command", loopbackPeer, "", "", hubCommandRequest{Entity: "default.blackout", Value: 45}, &cmdRes)
-	if !cmdRes.Ok || cmdRes.Outcome != "applied" || cmdRes.State.Values["internet_blocked"] != true || cmdRes.State.Values["suspend_active"] != true || cmdRes.State.Values["kill_switch_min_left"] != float64(45) {
+	// Blackout.all upgrades Freeze to blockAllInternet=true, allowEssentialApps=false, suspendNonEssential=true, suspendScope=ALL.
+	doJSON(t, h, http.MethodPost, "/hub/command", loopbackPeer, "", "", hubCommandRequest{Entity: "default.blackout.all", Value: 45}, &cmdRes)
+	if !cmdRes.Ok || cmdRes.Outcome != "applied" || cmdRes.State.Values["mode"] != "blackout" || cmdRes.State.Values["internet_blocked"] != true || cmdRes.State.Values["suspend_active"] != true || cmdRes.State.Values["kill_switch_min_left"] != float64(45) {
 		t.Fatalf("blackout failed: %+v", cmdRes)
 	}
-	// Extending 45m blackout to 60m via default.lock keeps blackout flags.
-	doJSON(t, h, http.MethodPost, "/hub/command", loopbackPeer, "", "", hubCommandRequest{Entity: "default.lock", Value: 60}, &cmdRes)
-	if !cmdRes.Ok || cmdRes.Outcome != "applied" || cmdRes.State.Values["kill_switch_min_left"] != float64(60) {
-		t.Fatalf("default.lock extend failed: %+v", cmdRes)
+	// Extending 45m blackout.all to 60m via default.focus.custom keeps blackout flags and ALL scope.
+	doJSON(t, h, http.MethodPost, "/hub/command", loopbackPeer, "", "", hubCommandRequest{Entity: "default.focus.custom", Value: 60}, &cmdRes)
+	if !cmdRes.Ok || cmdRes.Outcome != "applied" || cmdRes.State.Values["mode"] != "blackout" || cmdRes.State.Values["kill_switch_min_left"] != float64(60) {
+		t.Fatalf("default.focus.custom extend failed: %+v", cmdRes)
 	}
 
 	var grp model.Group
 	doJSON(t, h, http.MethodGet, "/v2/admin/groups/default", loopbackPeer, "", "", nil, &grp)
-	if !grp.Policy.RemoteKillSwitch.BlockAllInternet || grp.Policy.RemoteKillSwitch.AllowEssentialApps || !grp.Policy.RemoteKillSwitch.SuspendNonEssential {
-		t.Fatalf("blackout must keep blockAllInternet=true allowEssentialApps=false suspendNonEssential=true: %+v", grp.Policy.RemoteKillSwitch)
+	if !grp.Policy.RemoteKillSwitch.BlockAllInternet || grp.Policy.RemoteKillSwitch.AllowEssentialApps || !grp.Policy.RemoteKillSwitch.SuspendNonEssential || grp.Policy.RemoteKillSwitch.SuspendScope != model.SuspendModeAll {
+		t.Fatalf("blackout must keep blockAllInternet=true allowEssentialApps=false suspendNonEssential=true suspendScope=ALL: %+v", grp.Policy.RemoteKillSwitch)
+	}
+
+	// Backward-compatible 2-segment focus command on study group defaults to CUSTOM.
+	doJSON(t, h, http.MethodPost, "/hub/command", loopbackPeer, "", "", hubCommandRequest{Entity: "study.focus", Value: 20}, &cmdRes)
+	if !cmdRes.Ok || cmdRes.Outcome != "applied" {
+		t.Fatalf("study.focus compat failed: %+v", cmdRes)
+	}
+	var studyGrp model.Group
+	doJSON(t, h, http.MethodGet, "/v2/admin/groups/study", loopbackPeer, "", "", nil, &studyGrp)
+	if !studyGrp.Policy.RemoteKillSwitch.SuspendNonEssential || studyGrp.Policy.RemoteKillSwitch.SuspendScope != model.SuspendModeCustom {
+		t.Fatalf("study.focus expected CUSTOM scope: %+v", studyGrp.Policy.RemoteKillSwitch)
 	}
 	if len(grp.Policy.SuspendedPackages) != 1 || grp.Policy.SuspendedPackages[0] != "com.video" {
 		t.Fatalf("unexpected suspendedPackages: %v", grp.Policy.SuspendedPackages)
@@ -915,5 +952,372 @@ func TestDeviceOnlyHandlerAndHubFacade(t *testing.T) {
 	}
 	if code := doJSON(t, h, http.MethodPost, "/v2/admin/groups/default/kill-switch", loopbackPeer, "", "", model.SetKillSwitchRequest{DurationMinutes: 90, Reason: "Admin"}, &mut); code != http.StatusOK || mut.Outcome != "applied" {
 		t.Fatalf("POST kill-switch = %d res=%+v", code, mut)
+	}
+}
+
+func TestDeviceEventsSSE(t *testing.T) {
+	srv, _ := newTestServer(t, vancouverDate(t, 2026, 12, 14, 10, 0))
+	srv.sseKeepalive = 40 * time.Millisecond
+	h := srv.Handler()
+
+	// Auth and param guards.
+	if code := doJSON(t, h, http.MethodGet, "/v2/device/events?deviceId=dev-sse", lanPeer, "", "", nil, nil); code != http.StatusForbidden {
+		t.Fatalf("lan /v2/device/events = %d, want 403", code)
+	}
+	if code := doJSON(t, h, http.MethodGet, "/v2/device/events", phonePeer, "", "", nil, nil); code != http.StatusBadRequest {
+		t.Fatalf("missing deviceId /v2/device/events = %d, want 400", code)
+	}
+
+	// Register device and create a stricter group to test group move push.
+	if code := doJSON(t, h, http.MethodGet, "/v2/device/policy?deviceId=dev-sse&deviceName=s23", phonePeer, "", "", nil, nil); code != http.StatusOK {
+		t.Fatalf("register device failed: %d", code)
+	}
+	if code := doJSON(t, h, http.MethodPost, "/v2/admin/groups", loopbackPeer, "", "", model.CreateGroupRequest{Id: "strict", Name: "Strict"}, nil); code != http.StatusCreated {
+		t.Fatalf("create group strict failed: %d", code)
+	}
+
+	ts := httptest.NewServer(h)
+	defer ts.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/v2/device/events?deviceId=dev-sse", nil)
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("SSE connect: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("SSE status = %d, want 200", resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/event-stream") {
+		t.Fatalf("SSE Content-Type = %q, want text/event-stream", ct)
+	}
+
+	syncCh := make(chan model.DeviceSyncEvent, 16)
+	keepaliveCh := make(chan struct{}, 4)
+	doneCh := make(chan struct{})
+	go func() {
+		defer close(doneCh)
+		sc := bufio.NewScanner(resp.Body)
+		var eventName, dataLine string
+		for sc.Scan() {
+			line := sc.Text()
+			if strings.HasPrefix(line, ": keepalive") {
+				select {
+				case keepaliveCh <- struct{}{}:
+				default:
+				}
+				continue
+			}
+			if line == "" {
+				if eventName == "sync" && dataLine != "" {
+					var ev model.DeviceSyncEvent
+					if json.Unmarshal([]byte(dataLine), &ev) == nil {
+						syncCh <- ev
+					}
+				}
+				eventName = ""
+				dataLine = ""
+				continue
+			}
+			if v, ok := strings.CutPrefix(line, "event:"); ok {
+				eventName = strings.TrimSpace(v)
+			} else if v, ok := strings.CutPrefix(line, "data:"); ok {
+				dataLine = strings.TrimSpace(v)
+			}
+		}
+	}()
+
+	waitSync := func(label string) model.DeviceSyncEvent {
+		t.Helper()
+		select {
+		case ev := <-syncCh:
+			return ev
+		case <-time.After(1 * time.Second):
+			t.Fatalf("timed out waiting for sync event (%s)", label)
+			return model.DeviceSyncEvent{}
+		}
+	}
+
+	// 1. Initial sync frame.
+	initial := waitSync("initial")
+	if initial.GroupId != "default" {
+		t.Fatalf("initial sync = %+v, want groupId=default", initial)
+	}
+
+	// 2. Keepalive arrives.
+	select {
+	case <-keepaliveCh:
+	case <-time.After(1 * time.Second):
+		t.Fatalf("timed out waiting for SSE keepalive")
+	}
+
+	// 3. Heartbeat must NOT emit a spurious sync frame.
+	if code := doJSON(t, h, http.MethodPost, "/v2/device/heartbeat", phonePeer, "", "", model.DeviceHeartbeatRequest{DeviceId: "dev-sse"}, nil); code != http.StatusOK {
+		t.Fatalf("heartbeat = %d", code)
+	}
+	select {
+	case extra := <-syncCh:
+		t.Fatalf("heartbeat triggered spurious sync event: %+v", extra)
+	case <-time.After(80 * time.Millisecond):
+	}
+
+	// 4. Kill switch with suspendScope=ALL pushes sync immediately.
+	if code := doJSON(t, h, http.MethodPost, "/v2/admin/groups/default/kill-switch", loopbackPeer, "", "", model.SetKillSwitchRequest{
+		DurationMinutes:     30,
+		SuspendNonEssential: true,
+		SuspendScope:        model.SuspendModeAll,
+	}, nil); code != http.StatusOK {
+		t.Fatalf("kill-switch = %d", code)
+	}
+	evKs := waitSync("kill-switch")
+	if evKs.GroupId != "default" || evKs.Revision <= initial.Revision {
+		t.Fatalf("expected bumped revision on kill-switch: initial=%+v got=%+v", initial, evKs)
+	}
+
+	// 5. Queued loosening (LAN on) bumps revision and pushes sync immediately.
+	if code := doJSON(t, h, http.MethodPut, "/v2/admin/groups/default/lan", loopbackPeer, "", "", model.SetLanRequest{AllowLan: true}, nil); code != http.StatusOK {
+		t.Fatalf("lan on = %d", code)
+	}
+	evLan := waitSync("queued-lan")
+	if evLan.GroupId != "default" || evLan.Revision <= evKs.Revision {
+		t.Fatalf("expected bumped revision on queued lan: prev=%+v got=%+v", evKs, evLan)
+	}
+
+	// 6. Move device to strict (set delay higher so it moves immediately or check queued on default).
+	if code := doJSON(t, h, http.MethodPut, "/v2/admin/groups/strict/delay", loopbackPeer, "", "", model.SetDelayRequest{DelayMinutes: 60}, nil); code != http.StatusOK {
+		t.Fatalf("strict delay = %d", code)
+	}
+	if code := doJSON(t, h, http.MethodPut, "/v2/admin/devices/dev-sse/group", loopbackPeer, "", "", model.AssignDeviceGroupRequest{GroupId: "strict"}, nil); code != http.StatusOK {
+		t.Fatalf("move device = %d", code)
+	}
+	// Either queued on default (if kill switch blocks move) or moved to strict — in both cases a sync event must arrive.
+	evMove := waitSync("device-move")
+	if evMove.GroupId == "default" && evMove.Revision <= evLan.Revision {
+		t.Fatalf("expected bumped revision on queued device move: prev=%+v got=%+v", evLan, evMove)
+	}
+
+	// 7. Server shutdown hook closes SSE cleanly without waiting for client cancel.
+	srv.events.closeAll()
+	select {
+	case <-doneCh:
+	case <-time.After(1 * time.Second):
+		t.Fatalf("SSE handler did not exit promptly after events.closeAll()")
+	}
+}
+
+func TestAdminEventsAndHubEventsSSE(t *testing.T) {
+	srv, _ := newTestServer(t, vancouverDate(t, 2026, 12, 14, 10, 0))
+	srv.sseKeepalive = 40 * time.Millisecond
+	h := srv.Handler()
+
+	// Auth guards on both admin SSE endpoints.
+	for _, ep := range []string{"/v2/admin/events", "/hub/events"} {
+		if code := doJSON(t, h, http.MethodGet, ep, phonePeer, "", "", nil, nil); code != http.StatusUnauthorized {
+			t.Fatalf("unauth phone %s = %d, want 401", ep, code)
+		}
+		if code := doJSON(t, h, http.MethodGet, ep, lanPeer, testToken, "", nil, nil); code != http.StatusForbidden {
+			t.Fatalf("lan %s = %d, want 403", ep, code)
+		}
+	}
+
+	// Pre-register a device so subsequent heartbeats do not bump global state.Revision.
+	if code := doJSON(t, h, http.MethodGet, "/v2/device/policy?deviceId=dev-1", phonePeer, "", "", nil, nil); code != http.StatusOK {
+		t.Fatalf("register device failed: %d", code)
+	}
+
+	ts := httptest.NewServer(h)
+	defer ts.Close()
+
+	// --- 1. /v2/admin/events ---
+	adminCtx, adminCancel := context.WithCancel(context.Background())
+	defer adminCancel()
+	adminReq, err := http.NewRequestWithContext(adminCtx, http.MethodGet, ts.URL+"/v2/admin/events", nil)
+	if err != nil {
+		t.Fatalf("NewRequest admin: %v", err)
+	}
+	adminResp, err := http.DefaultClient.Do(adminReq)
+	if err != nil {
+		t.Fatalf("admin SSE connect: %v", err)
+	}
+	defer adminResp.Body.Close()
+	if adminResp.StatusCode != http.StatusOK || !strings.HasPrefix(adminResp.Header.Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("admin SSE status=%d ct=%q", adminResp.StatusCode, adminResp.Header.Get("Content-Type"))
+	}
+
+	adminSyncCh := make(chan model.AdminSyncEvent, 16)
+	adminKeepCh := make(chan struct{}, 4)
+	adminDone := make(chan struct{})
+	go func() {
+		defer close(adminDone)
+		sc := bufio.NewScanner(adminResp.Body)
+		var evName, dataLine string
+		for sc.Scan() {
+			line := sc.Text()
+			if strings.HasPrefix(line, ": keepalive") {
+				select {
+				case adminKeepCh <- struct{}{}:
+				default:
+				}
+				continue
+			}
+			if line == "" {
+				if evName == "sync" && dataLine != "" {
+					var ev model.AdminSyncEvent
+					if json.Unmarshal([]byte(dataLine), &ev) == nil {
+						adminSyncCh <- ev
+					}
+				}
+				evName, dataLine = "", ""
+				continue
+			}
+			if v, ok := strings.CutPrefix(line, "event:"); ok {
+				evName = strings.TrimSpace(v)
+			} else if v, ok := strings.CutPrefix(line, "data:"); ok {
+				dataLine = strings.TrimSpace(v)
+			}
+		}
+	}()
+
+	waitAdmin := func(label string) model.AdminSyncEvent {
+		t.Helper()
+		select {
+		case ev := <-adminSyncCh:
+			return ev
+		case <-time.After(1 * time.Second):
+			t.Fatalf("timed out waiting for admin SSE sync (%s)", label)
+			return model.AdminSyncEvent{}
+		}
+	}
+
+	adminInit := waitAdmin("initial")
+	select {
+	case <-adminKeepCh:
+	case <-time.After(1 * time.Second):
+		t.Fatalf("timed out waiting for admin SSE keepalive")
+	}
+
+	// Heartbeat for existing device must NOT trigger spurious admin sync event.
+	if code := doJSON(t, h, http.MethodPost, "/v2/device/heartbeat", phonePeer, "", "", model.DeviceHeartbeatRequest{DeviceId: "dev-1"}, nil); code != http.StatusOK {
+		t.Fatalf("heartbeat = %d", code)
+	}
+	select {
+	case extra := <-adminSyncCh:
+		t.Fatalf("heartbeat triggered spurious admin sync: %+v", extra)
+	case <-time.After(80 * time.Millisecond):
+	}
+
+	// --- 2. /hub/events ---
+	hubCtx, hubCancel := context.WithCancel(context.Background())
+	defer hubCancel()
+	hubReq, err := http.NewRequestWithContext(hubCtx, http.MethodGet, ts.URL+"/hub/events", nil)
+	if err != nil {
+		t.Fatalf("NewRequest hub: %v", err)
+	}
+	hubResp, err := http.DefaultClient.Do(hubReq)
+	if err != nil {
+		t.Fatalf("hub SSE connect: %v", err)
+	}
+	defer hubResp.Body.Close()
+	if hubResp.StatusCode != http.StatusOK || !strings.HasPrefix(hubResp.Header.Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("hub SSE status=%d ct=%q", hubResp.StatusCode, hubResp.Header.Get("Content-Type"))
+	}
+
+	hubStateCh := make(chan hubState, 16)
+	hubDone := make(chan struct{})
+	go func() {
+		defer close(hubDone)
+		sc := bufio.NewScanner(hubResp.Body)
+		var evName, dataLine string
+		for sc.Scan() {
+			line := sc.Text()
+			if strings.HasPrefix(line, ":") {
+				continue
+			}
+			if line == "" {
+				if evName == "state" && dataLine != "" {
+					var st hubState
+					if json.Unmarshal([]byte(dataLine), &st) == nil && st.Values != nil {
+						hubStateCh <- st
+					}
+				}
+				evName, dataLine = "", ""
+				continue
+			}
+			if v, ok := strings.CutPrefix(line, "event:"); ok {
+				evName = strings.TrimSpace(v)
+			} else if v, ok := strings.CutPrefix(line, "data:"); ok {
+				dataLine = strings.TrimSpace(v)
+			}
+		}
+	}()
+
+	waitHub := func(label string) hubState {
+		t.Helper()
+		select {
+		case st := <-hubStateCh:
+			return st
+		case <-time.After(1 * time.Second):
+			t.Fatalf("timed out waiting for hub SSE state (%s)", label)
+			return hubState{}
+		}
+	}
+
+	hubInit := waitHub("initial")
+	if hubInit.Values["mode"] != "unlocked" {
+		t.Fatalf("hub init mode = %v, want unlocked", hubInit.Values["mode"])
+	}
+
+	// Engage freeze via /hub/command -> both /v2/admin/events and /hub/events push immediately.
+	var cmdRes hubCommandResult
+	if code := doJSON(t, h, http.MethodPost, "/hub/command", loopbackPeer, "", "", hubCommandRequest{Entity: "default.freeze.non_essential", Value: 60}, &cmdRes); code != http.StatusOK || !cmdRes.Ok {
+		t.Fatalf("hub command freeze failed: code=%d res=%+v", code, cmdRes)
+	}
+	adminAfterFreeze := waitAdmin("freeze")
+	if adminAfterFreeze.Revision <= adminInit.Revision {
+		t.Fatalf("expected bumped admin rev: %d -> %d", adminInit.Revision, adminAfterFreeze.Revision)
+	}
+	hubAfterFreeze := waitHub("freeze")
+	if hubAfterFreeze.Values["mode"] != "freeze" || hubAfterFreeze.Values["suspend_active"] != true || hubAfterFreeze.Values["kill_switch_min_left"] != float64(60) {
+		t.Fatalf("unexpected hub state after freeze: %+v", hubAfterFreeze.Values)
+	}
+
+	// Additive extend via /v2/admin/groups/default/kill-switch with extend=true extends 60m -> 90m.
+	var mut model.MutationResult
+	if code := doJSON(t, h, http.MethodPost, "/v2/admin/groups/default/kill-switch", loopbackPeer, "", "", model.SetKillSwitchRequest{
+		DurationMinutes: 30,
+		Extend:          true,
+	}, &mut); code != http.StatusOK || mut.Outcome != "applied" {
+		t.Fatalf("additive extend failed: code=%d mut=%+v", code, mut)
+	}
+	hubAfterExtend := waitHub("extend")
+	if hubAfterExtend.Values["kill_switch_min_left"] != float64(90) {
+		t.Fatalf("expected additive extend to 90m, got %v", hubAfterExtend.Values["kill_switch_min_left"])
+	}
+
+	// Creating a group closes /hub/events so Hub reconnects and refreshes /hub/manifest, while admin SSE stays open.
+	if code := doJSON(t, h, http.MethodPost, "/v2/admin/groups", loopbackPeer, "", "", model.CreateGroupRequest{Id: "work", Name: "Work"}, nil); code != http.StatusCreated {
+		t.Fatalf("create group work failed: %d", code)
+	}
+	select {
+	case <-hubDone:
+	case <-time.After(1 * time.Second):
+		t.Fatalf("hub SSE did not close after group create (manifest change)")
+	}
+	adminAfterCreate := waitAdmin("group-create")
+	if adminAfterCreate.Revision <= adminAfterFreeze.Revision {
+		t.Fatalf("expected admin SSE to stay open and push group create rev")
+	}
+
+	// Shutdown hook closes /v2/admin/events cleanly.
+	srv.events.closeAll()
+	select {
+	case <-adminDone:
+	case <-time.After(1 * time.Second):
+		t.Fatalf("admin SSE did not exit after events.closeAll()")
 	}
 }

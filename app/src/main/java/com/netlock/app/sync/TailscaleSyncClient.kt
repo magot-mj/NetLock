@@ -7,16 +7,52 @@ import com.netlock.app.model.HealthResponse
 import com.netlock.app.model.ServerErrorResponse
 import kotlinx.serialization.json.Json
 import java.io.BufferedReader
+import java.io.InputStream
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.concurrent.atomic.AtomicBoolean
 
 object TailscaleSyncClient {
 
     private const val CONNECT_TIMEOUT_MS = 5_000
     private const val READ_TIMEOUT_MS = 8_000
+    private const val SSE_READ_TIMEOUT_MS = 90_000
+
+    class SseConnectionHandle {
+        private val closedFlag = AtomicBoolean(false)
+
+        @Volatile
+        private var conn: HttpURLConnection? = null
+
+        @Volatile
+        private var stream: InputStream? = null
+
+        val isClosed: Boolean
+            get() = closedFlag.get()
+
+        internal fun attach(connection: HttpURLConnection, inputStream: InputStream?) {
+            if (closedFlag.get()) {
+                runCatching { inputStream?.close() }
+                runCatching { connection.disconnect() }
+                return
+            }
+            conn = connection
+            stream = inputStream
+        }
+
+        fun close() {
+            if (!closedFlag.compareAndSet(false, true)) return
+            val s = stream
+            val c = conn
+            stream = null
+            conn = null
+            runCatching { s?.close() }
+            runCatching { c?.disconnect() }
+        }
+    }
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -101,6 +137,49 @@ object TailscaleSyncClient {
             val body = readBody(conn, code)
             throwIfError(code, body)
             json.decodeFromString(DeviceHeartbeatResponse.serializer(), body)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    fun streamDeviceEvents(
+        serverUrl: String,
+        deviceId: String,
+        handle: SseConnectionHandle,
+        onConnected: () -> Unit,
+        onSyncEvent: (SseFrame) -> Unit
+    ): Result<Unit> = runCatching {
+        val base = normalizeBaseUrl(serverUrl)
+        require(base.isNotBlank()) { "Server URL is empty." }
+        require(deviceId.isNotBlank()) { "Device Id is empty." }
+
+        val url = URL("$base/v2/device/events?deviceId=${encode(deviceId)}")
+        val conn = url.openConnection() as HttpURLConnection
+        conn.requestMethod = "GET"
+        conn.connectTimeout = CONNECT_TIMEOUT_MS
+        conn.readTimeout = SSE_READ_TIMEOUT_MS
+        conn.setRequestProperty("Accept", "text/event-stream")
+        conn.setRequestProperty("Cache-Control", "no-cache")
+        handle.attach(conn, null)
+        try {
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                val body = readBody(conn, code)
+                throwIfError(code, body)
+            }
+            val input = conn.inputStream
+            handle.attach(conn, input)
+            onConnected()
+            val parser = SseEventParser()
+            BufferedReader(InputStreamReader(input, Charsets.UTF_8)).use { reader ->
+                while (!handle.isClosed) {
+                    val line = reader.readLine() ?: break
+                    val frame = parser.onLine(line)
+                    if (frame != null) {
+                        onSyncEvent(frame)
+                    }
+                }
+            }
         } finally {
             conn.disconnect()
         }

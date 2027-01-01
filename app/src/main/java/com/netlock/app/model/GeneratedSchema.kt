@@ -27,6 +27,13 @@ enum class PendingStatus {
 }
 
 @Serializable
+enum class SuspendMode {
+    CUSTOM,
+    NON_ESSENTIAL,
+    ALL
+}
+
+@Serializable
 data class Hardening(
     val lockVpn: Boolean = false,
     val lockPrivateDns: Boolean = true,
@@ -54,6 +61,7 @@ data class Schedule(
     val blockAllInternet: Boolean = true,
     val allowEssentialApps: Boolean = true,
     val suspendNonEssential: Boolean = false,
+    val suspendScope: SuspendMode = SuspendMode.CUSTOM,
     val blockedPackages: Set<String> = emptySet(),
     val expiresAtMs: Long = 0L,
     val updatedAtMs: Long = 0L
@@ -67,6 +75,7 @@ data class RemoteKillSwitch(
     val blockAllInternet: Boolean = true,
     val allowEssentialApps: Boolean = true,
     val suspendNonEssential: Boolean = false,
+    val suspendScope: SuspendMode = SuspendMode.CUSTOM,
     val reason: String = "Remote Kill Switch"
 )
 

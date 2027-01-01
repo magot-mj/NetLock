@@ -331,7 +331,7 @@ class NetLockViewModel(application: Application) : AndroidViewModel(application)
                     )
                 )
             }
-            _snackbarEvents.tryEmit("Tailscale sync settings saved.")
+            _snackbarEvents.tryEmit("Saved")
             if (enabled && normalizedUrl.isNotBlank()) {
                 triggerSyncAsync(showToast = true, forceFullPull = true)
             }
@@ -343,11 +343,11 @@ class NetLockViewModel(application: Application) : AndroidViewModel(application)
             val res = TailscaleSyncClient.testConnection(serverUrl)
             res.fold(
                 onSuccess = { health ->
-                    _snackbarEvents.tryEmit("Connected to server (rev ${health.revision}).")
+                    _snackbarEvents.tryEmit("Connected · rev ${health.revision}")
                 },
                 onFailure = { err ->
                     _snackbarEvents.tryEmit(
-                        "Connection failed: ${err.message ?: err.javaClass.simpleName}"
+                        "Failed · ${err.message ?: err.javaClass.simpleName}"
                     )
                 }
             )
@@ -377,11 +377,11 @@ class NetLockViewModel(application: Application) : AndroidViewModel(application)
             val eval = PolicyEvaluator.evaluate(current, clock)
 
             if (eval.updatedPolicy.releaseDeviceOwnerMaturedAtEpochMs == null) {
-                _snackbarEvents.tryEmit("Release delay has not matured yet.")
+                _snackbarEvents.tryEmit("Release not ready")
                 return@launch
             }
             if (eval.killSwitchActive || eval.activeScheduleIds.isNotEmpty() || eval.activeGroupScheduleIds.isNotEmpty()) {
-                _snackbarEvents.tryEmit("Cannot release while Kill Switch or a schedule is active.")
+                _snackbarEvents.tryEmit("Active lock or schedule")
                 return@launch
             }
 
@@ -394,7 +394,7 @@ class NetLockViewModel(application: Application) : AndroidViewModel(application)
             }
             PolicyEnforcer.reconcile(appContext)
             _diagnostics.value = readDiagnostics()
-            _snackbarEvents.tryEmit("Device Owner released. NetLock can now be uninstalled normally.")
+            _snackbarEvents.tryEmit("Device Owner released")
         }
     }
 
@@ -450,7 +450,7 @@ class NetLockViewModel(application: Application) : AndroidViewModel(application)
         val cfg = repo.getCurrent().syncConfig
         if (!cfg.enabled || cfg.serverUrl.isBlank()) {
             if (showToast) {
-                _snackbarEvents.tryEmit("Enable Tailscale Sync and enter your server URL first.")
+                _snackbarEvents.tryEmit("Configure sync first")
             }
             return
         }
@@ -461,7 +461,7 @@ class NetLockViewModel(application: Application) : AndroidViewModel(application)
                     is SyncRunResult.Success -> {
                         _diagnostics.value = readDiagnostics()
                         if (showToast) {
-                            _snackbarEvents.tryEmit("Synced ${result.groupName} (rev ${result.revision}).")
+                            _snackbarEvents.tryEmit("Synced · ${result.groupName} (${result.revision})")
                         }
                     }
 
@@ -514,10 +514,16 @@ class NetLockViewModel(application: Application) : AndroidViewModel(application)
     companion object {
         fun formatCountdown(remainingMs: Long): String {
             val totalSeconds = (remainingMs / 1_000L).coerceAtLeast(0L)
-            val hours = totalSeconds / 3600
-            val minutes = (totalSeconds % 3600) / 60
-            val seconds = totalSeconds % 60
-            return "%02d:%02d:%02d".format(hours, minutes, seconds)
+            val days = totalSeconds / 86_400L
+            val rem = totalSeconds % 86_400L
+            val hours = rem / 3600L
+            val minutes = (rem % 3600L) / 60L
+            val seconds = rem % 60L
+            return if (days > 0L) {
+                "%dd %02d:%02d:%02d".format(days, hours, minutes, seconds)
+            } else {
+                "%02d:%02d:%02d".format(hours, minutes, seconds)
+            }
         }
 
         fun formatEffectiveTime(effectiveAtMs: Long, zoneId: ZoneId, nowEpochMs: Long): String {

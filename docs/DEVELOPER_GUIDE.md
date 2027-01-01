@@ -52,9 +52,12 @@ netlock/
 │   │   ├── ReconcileReceiver.kt            # BOOT_COMPLETED, LOCKED_BOOT_COMPLETED, TIME_SET, alarms
 │   │   └── WatchdogWorker.kt               # 15-minute WorkManager safety reconciliation
 │   ├── sync/
-│   │   ├── TailscaleSyncClient.kt          # HttpURLConnection REST client (/health, /v2/device/policy, /v2/device/heartbeat)
+│   │   ├── SseEventParser.kt               # Pure JVM SSE frame parser + exponential backoff (2s..30s)
+│   │   ├── TailscaleSyncClient.kt          # HttpURLConnection REST + SSE client (/health, /v2/device/policy, /heartbeat, /events)
+│   │   ├── LiveSyncController.kt           # Dynamic ACTION_SCREEN_ON/OFF lifecycle + 25s grace timer + Blackhole VPN pause
+│   │   ├── LiveSyncService.kt              # Quiet specialUse FGS holding screen-on SSE stream
 │   │   ├── SyncManager.kt                  # Single-lock heartbeat-first sync coordinator + identity init
-│   │   └── SyncWorker.kt                   # 15-minute connected-network WorkManager sync
+│   │   └── SyncWorker.kt                   # 15-minute connected-network WorkManager fallback sync
 │   └── ui/
 │       ├── theme/Theme.kt
 │       ├── components/AppPickerDialog.kt   # Shared multi-select app picker dialog
@@ -111,7 +114,7 @@ All mutations use atomic `PolicyRepository.update { ... }` and converge on `Poli
 ### A. Persistence, Generated Schema & Compatibility (`PolicyRepository`, `GeneratedSchema.kt`, `schema_gen.go`)
 - `PolicyRepository` uses `createDeviceProtectedStorageContext()` for Direct Boot enforcement (`LOCKED_BOOT_COMPLETED`). Writes go through `writeFileFsynced()` (`FileOutputStream` + `flush()` + `fd.sync()`), snapshot the previous valid primary to `netlock_policy.json.bak` (fsynced), and atomically replace `netlock_policy.json`. Corrupt or blank primary files recover from `.bak` rather than wiping state.
 - Shared constants (`MAX_DELAY_MINUTES`, `MAX_KILL_SWITCH_MINUTES`, `DEFAULT_SCHEDULE_EXPIRY_DAYS`, `MAX_SCHEDULE_EXPIRY_DAYS`, `DAY_MS`, etc.), enums (`DnsMode`, `PendingStatus`), and 1:1 structs (`Hardening`, `DnsConfig`, `Schedule`, `RemoteKillSwitch`, `GroupPolicy`, `HealthResponse`, `DeviceHeartbeatResponse`) are generated from [spec/schema.json](../spec/schema.json) by [server/cmd/schemagen/main.go](../server/cmd/schemagen/main.go).
-- `PendingAction` uses explicit `@SerialName` tags matching Go `PendingActionType` (`decrease_delay`, `delete_schedule`, `disable_schedule`, `loosen_schedule`, `loosen_hardening`, `loosen_dns`, `loosen_allowed_apps`, `loosen_suspended_apps`, `loosen_lan`, `release_device_owner`). `ServerPendingItem` intentionally omits `action` so `ignoreUnknownKeys = true` safely ignores server-only actions such as `loosen_device_group`.
+- `PendingAction` uses explicit `@SerialName` tags matching Go `PendingActionType`: Android local actions use `decrease_delay`, `delete_schedule`, `disable_schedule`, `loosen_schedule`, `loosen_hardening`, `loosen_dns`, `loosen_allowed_apps`, `loosen_suspend_policy`, `loosen_lan`, `release_device_owner`; server-only group actions use `loosen_restricted_apps`, `loosen_suspended_apps`, `loosen_device_group`. `ServerPendingItem` intentionally omits `action` so `ignoreUnknownKeys = true` safely ignores server-only actions.
 - Legacy `v1` JSON key migration and removed legacy pending-action scrubbers were removed in `v2.2.0`; all structs consistently use `Id` word casing (never `ID`).
 
 ### B. Pure Domain Engine (`PolicyEvaluator`, `DelayClassifier`)
@@ -123,9 +126,13 @@ All mutations use atomic `PolicyRepository.update { ... }` and converge on `Poli
   - `schedules`: union (local evaluated in device TZ, group in `group.timezone`)
   - `hardening`: bitwise OR per flag
   - `dns`: stricter mode (`OFF < SYSTEM_DEFAULT < LOCKED_HOST`; tie-break `LOCKED_HOST` → group if non-blank)
-  - `allowLan`: `local || group`
+  - `allowLan`: strictest-wins (`local && group` when synced; `local` when unsynced). `SettingsLocksCard` forces the switch OFF and disabled when synced with `group.allowLan == false`.
+  - `internetBlockEndsAtEpochMs`: maximum end timestamp across active internet-blocking sources (Kill Switch + active local/group schedules with `blockAllInternet == true`); returns `null` if any active internet-blocking schedule is unbounded `24/7`. Never falls back to `nextTransitionEpochMs`.
+  - `effectiveMode`: `EffectiveMode { UNLOCKED, FREEZE, LOCK, FOCUS, BLACKOUT }` computed once in `PolicyEvaluator` (matching Hub/Web nouns and precedence).
+  - `effectiveSuspendMode`: monotonic max of `local.suspendMode`, active Kill Switch `suspendScope`, and active schedules' `suspendScope` (shown read-only on Android when overriding local mode — zero Android picker).
   - `allowedPackages`: device-local `Essential` list minus server `restrictedPackages` during `Internet` locks (`allowEssentialApps` is internet-only and never strips `NON_ESSENTIAL` suspension exemption)
   - `suspendedPackages`: group `suspendedPackages` apply only while `suspendTriggered` is active; group schedules with `suspendNonEssential = true` honor each device's local `SuspendMode` (`CUSTOM`, `NON_ESSENTIAL`, `ALL`)
+- **Delay Minimum (Intentional):** Android enforces `MIN_SELECTABLE_DELAY_MINUTES = 15` (release) / `1` (debug) as an intentional anti-bypass UI floor; Go server and Web Dashboard permit `0m`.
 - **Mixed Edits & Dedup**: `DelayClassifier` splits mixed hardening and allowed-app edits (tightenings apply immediately; loosenings queue), updates pending entries in place by `dedupKey` without resetting active countdowns, and auto-cancels obsolete pending loosenings when a matching tightening applies.
 
 ### C. Device Owner DPC (`DpcController`, `ProtectedPackages`)
@@ -140,10 +147,11 @@ All mutations use atomic `PolicyRepository.update { ... }` and converge on `Poli
 - Establishes the new TUN before closing the old one (seamless handover) and reads packets via `ParcelFileDescriptor.AutoCloseInputStream(established)` to avoid `fdsan` `SIGABRT`.
 - When `allowLan`, excludes `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16`, `224.0.0.0/4`, `255.255.255.255/32`, `fc00::/7`, `fe80::/10`, and `ff00::/8` via `builder.excludeRoute(IpPrefix(...))`.
 
-### E. Pull-Only `/v2/device/*` Sync (`GroupSyncEngine`, `TailscaleSyncClient`, `SyncManager`)
-- **Endpoints**: `GET /health`, `POST /v2/device/heartbeat`, `GET /v2/device/policy?deviceId=...&deviceName=...&appVersion=...`.
+### E. Hybrid Screen-On SSE & Pull-Only `/v2/device/*` Sync (`LiveSyncService`, `GroupSyncEngine`, `TailscaleSyncClient`, `SyncManager`)
+- **Endpoints**: `GET /health`, `POST /v2/device/heartbeat`, `GET /v2/device/policy?deviceId=...&deviceName=...&appVersion=...`, `GET /v2/device/events?deviceId=...` (SSE).
+- **Hybrid Lifecycle**: While the screen is interactive (`ACTION_SCREEN_ON` / `PowerManager.isInteractive`) or within the `25s` screen-off grace window (`computeShouldStream`), sync is enabled, and `eval.blockAllInternet == false`, `LiveSyncController` keeps `LiveSyncService` (`FOREGROUND_SERVICE_TYPE_SPECIAL_USE`, silent `IMPORTANCE_MIN` channel) running, triggers an immediate catch-up `SyncManager.syncNow()`, and holds `/v2/device/events` open (`90s` read timeout, `2s → 5s → 15s → 30s` backoff). Changing `syncConfig.serverUrl` while enabled aborts the active stream so it reconnects to the new URL. After the `25s` grace timer expires, it closes SSE and falls back to the 15-minute `SyncWorker`.
 - **Heartbeat-First Optimization**: When a `groupSnapshot` already exists, `SyncManager` posts a heartbeat first (carrying `installedApps` from `ProtectedPackages.getInstalledAppInfos`) and only pulls `/v2/device/policy` when `GroupSyncEngine.needsPolicyPull()` returns `true` (`groupId` changed, `groupRevision` changed, or `pendingQueue` is non-empty). Tracking the `(groupId, groupRevision)` pair prevents rollback bugs when switching from a high-revision group to a fresh lower-revision group.
-- **Monotonic Remote Kill Switch Merge**: `GroupSyncEngine.applyPulledPolicy(policy, response, clock)` merges active `policy.remoteKillSwitch` using `expiresAtMs - response.serverTimeMs` so remote locks extend or tighten monotonically without shortening an existing local lock.
+- **Monotonic Remote Kill Switch & `suspendScope` Merge**: `GroupSyncEngine.applyPulledPolicy(policy, response, clock)` merges active `policy.remoteKillSwitch` using `expiresAtMs - response.serverTimeMs` and monotonically upgrades `suspendScope` (`CUSTOM < NON_ESSENTIAL < ALL`) without shortening an existing local lock or mutating local `suspendMode` / `suspendedPackages`.
 - **Single 1× Delay**: Pulled group snapshots replace `groupSnapshot` directly without creating duplicate local pending items.
 
 ---
@@ -163,7 +171,7 @@ Use the unified root bash script [dev.sh](../dev.sh):
 ./dev.sh status                 # systemctl --user is-active + netlock ctl status
 ```
 
-- Release APK (`testOnly="false"`, `60m` default / `15m` min delay, R8 minified, signed via gitignored `keystore.properties`): `app/build/outputs/apk/release/app-release.apk`.
+- Release APK (`testOnly="false"`, `15m` default / `15m` min delay, R8 minified, signed via gitignored `keystore.properties`): `app/build/outputs/apk/release/app-release.apk`.
 - Debug APK (`testOnly="true"`, `1m` default/min delay — **do not install on real phones**): `app/build/outputs/apk/debug/app-debug.apk`.
 - Android JVM suites (`49` tests): `PolicyRepositoryTest` (6), `ConformanceTest` (4), `DelayClassifierTest` (17), `GroupSyncEngineTest` (3), `PolicyEvaluatorTest` (15), `DpcIdempotencyTest` (4).
 - Go test packages (`7` packages with tests, run with `-race`): `cmd/netlock`, `cmd/schemagen`, `internal/api`, `internal/auth`, `internal/cli`, `internal/policy` (includes `conformance_test.go`), `internal/store`.

@@ -43,6 +43,7 @@ fun AppPickerDialog(
     apps: List<InstalledAppItem>,
     selected: Set<String>,
     title: String,
+    titleBuilder: ((Int) -> String)? = null,
     lockedPackages: Set<String> = emptySet(),
     headerContent: (@Composable () -> Unit)? = null,
     showAppList: Boolean = true,
@@ -68,7 +69,7 @@ fun AppPickerDialog(
         shape = RoundedCornerShape(20.dp),
         title = {
             Text(
-                text = title,
+                text = titleBuilder?.invoke(working.size) ?: title,
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold
             )

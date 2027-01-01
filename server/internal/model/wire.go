@@ -58,12 +58,23 @@ type SetLanRequest struct {
 	AllowLan bool `json:"allowLan"`
 }
 
+type DeviceSyncEvent struct {
+	GroupId  string `json:"groupId"`
+	Revision int64  `json:"revision"`
+}
+
+type AdminSyncEvent struct {
+	Revision int64 `json:"revision"`
+}
+
 type SetKillSwitchRequest struct {
-	DurationMinutes     int    `json:"durationMinutes"`
-	BlockAllInternet    *bool  `json:"blockAllInternet,omitempty"`
-	AllowEssentialApps  *bool  `json:"allowEssentialApps,omitempty"`
-	SuspendNonEssential bool   `json:"suspendNonEssential,omitempty"`
-	Reason              string `json:"reason,omitempty"`
+	DurationMinutes     int         `json:"durationMinutes"`
+	Extend              bool        `json:"extend,omitempty"`
+	BlockAllInternet    *bool       `json:"blockAllInternet,omitempty"`
+	AllowEssentialApps  *bool       `json:"allowEssentialApps,omitempty"`
+	SuspendNonEssential bool        `json:"suspendNonEssential,omitempty"`
+	SuspendScope        SuspendMode `json:"suspendScope,omitempty"`
+	Reason              string      `json:"reason,omitempty"`
 }
 
 type AssignDeviceGroupRequest struct {

@@ -36,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.netlock.app.model.DAY_MS
 import com.netlock.app.model.Schedule
+import com.netlock.app.model.SuspendMode
 import com.netlock.app.ui.NetLockUiState
 import com.netlock.app.ui.components.MinimalCard
 import java.util.UUID
@@ -338,6 +339,13 @@ private fun formatScheduleSummary(schedule: Schedule, nowMs: Long): String {
             }
             schedule.blockAllInternet -> add("Lock")
             schedule.suspendNonEssential -> add("Freeze")
+        }
+        if (schedule.suspendNonEssential) {
+            when (schedule.suspendScope) {
+                SuspendMode.ALL -> add("All")
+                SuspendMode.NON_ESSENTIAL -> add("Non-essential")
+                SuspendMode.CUSTOM -> Unit
+            }
         }
         if (schedule.blockedPackages.isNotEmpty()) {
             val n = schedule.blockedPackages.size

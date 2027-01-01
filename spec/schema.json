@@ -61,6 +61,14 @@
         { "goName": "PendingStatusQueued", "value": "QUEUED" },
         { "goName": "PendingStatusLockedIn", "value": "LOCKED_IN" }
       ]
+    },
+    {
+      "name": "SuspendMode",
+      "values": [
+        { "goName": "SuspendModeCustom", "value": "CUSTOM" },
+        { "goName": "SuspendModeNonEssential", "value": "NON_ESSENTIAL" },
+        { "goName": "SuspendModeAll", "value": "ALL" }
+      ]
     }
   ],
   "structs": [
@@ -95,6 +103,7 @@
         { "name": "blockAllInternet", "type": "bool", "ktDefault": "true" },
         { "name": "allowEssentialApps", "type": "bool", "ktDefault": "true" },
         { "name": "suspendNonEssential", "type": "bool", "ktDefault": "false" },
+        { "name": "suspendScope", "type": "SuspendMode", "ktDefault": "SuspendMode.CUSTOM" },
         { "name": "blockedPackages", "type": "set<string>", "ktDefault": "emptySet()" },
         { "name": "expiresAtMs", "type": "int64", "ktDefault": "0L" },
         { "name": "updatedAtMs", "type": "int64", "ktDefault": "0L" }
@@ -109,6 +118,7 @@
         { "name": "blockAllInternet", "type": "bool", "ktDefault": "true" },
         { "name": "allowEssentialApps", "type": "bool", "ktDefault": "true" },
         { "name": "suspendNonEssential", "type": "bool", "ktDefault": "false" },
+        { "name": "suspendScope", "type": "SuspendMode", "ktDefault": "SuspendMode.CUSTOM" },
         { "name": "reason", "type": "string", "ktDefault": "\"Remote Kill Switch\"" }
       ]
     },

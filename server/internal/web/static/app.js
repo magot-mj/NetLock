@@ -1,4 +1,4 @@
-import { desktopMQ, runtime, state } from "./state.js";
+import { desktopMQ, runtime, state, wideMQ } from "./state.js";
 import { el } from "./dom.js";
 import { api, refreshAll, showLogin, showMain, stopLoops } from "./api.js";
 import { closeModal } from "./modals.js";
@@ -17,9 +17,11 @@ function bindSharedListeners() {
     if (e.target === runtime.modalRoot) closeModal();
   };
   desktopMQ.addEventListener("change", onMQChange);
+  wideMQ.addEventListener("change", onMQChange);
   runtime.modalRoot.addEventListener("click", onModalBackdrop);
   return () => {
     desktopMQ.removeEventListener("change", onMQChange);
+    wideMQ.removeEventListener("change", onMQChange);
     runtime.modalRoot.removeEventListener("click", onModalBackdrop);
   };
 }

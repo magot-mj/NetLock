@@ -1,14 +1,15 @@
 import { DELAY_PRESETS, nowMs, requestRender, state } from "./state.js";
 import {
   ICONS,
+  buildCustomNumericBox,
   el,
   formatAuditTime,
   formatCountdown,
   formatEffectiveTime,
-  formatMinHHMM,
   formatMinutes,
   formatRelative,
   formatScheduleSummary,
+  formatWindow,
   isScheduleActive,
   toast,
 } from "./dom.js";
@@ -103,7 +104,7 @@ export function buildSchedulesSection(grp, inlineAdd) {
                 active ? el("span", { class: "status-active", text: "ACTIVE" }) : null,
                 !active && expired ? el("span", { class: "status-expired", text: "EXPIRED" }) : null,
               ]),
-              el("div", { class: "window-text", text: `${formatMinHHMM(sched.startMin)} – ${formatMinHHMM(sched.endMin)}` }),
+              el("div", { class: "window-text", text: formatWindow(sched.startMin, sched.endMin) }),
             ]),
             el("label", { class: "switch" }, [toggleInput, el("span", { class: "slider" })]),
           ]),
@@ -160,44 +161,28 @@ export function buildQueueSection(grp) {
     );
   }
 
-  const customInput = el("input", {
-    type: "text",
-    inputmode: "numeric",
-    maxlength: "4",
-    class: "custom-input",
-    placeholder: "m",
-    value: state.delayCustom ? `${state.delayCustom}m` : "",
-  });
-  const customBox = el(
-    "div",
-    { class: `custom-box${state.delayCustom ? (customValid ? " active" : " invalid") : ""}` },
-    [customInput]
-  );
-  customInput.addEventListener("focus", () => {
-    customInput.value = state.delayCustom;
-  });
-  customInput.addEventListener("blur", () => {
-    customInput.value = state.delayCustom ? `${state.delayCustom}m` : "";
-  });
-  customInput.addEventListener("input", () => {
-    const digits = customInput.value.replace(/\D/g, "").slice(0, 4);
-    state.delayCustom = digits;
-    customInput.value = digits;
-    const valid = digits === "" || (Number(digits) >= 0 && Number(digits) <= 1440);
-    customBox.className = `custom-box${digits ? (valid ? " active" : " invalid") : ""}`;
-    const btn = document.getElementById("delay-submit-btn");
-    const target = digits === "" ? state.delaySelected : Number(digits);
-    const ok = valid && target !== currentDelay;
-    if (btn) {
-      btn.disabled = !ok;
-      btn.textContent = target > currentDelay || currentDelay === 0 ? `Set ${formatMinutes(target)}` : `Queue ${formatMinutes(target)}`;
-    }
-    presetRow.querySelectorAll(".preset-btn").forEach((b) => b.classList.remove("selected"));
-    if (digits === "") {
-      presetRow.querySelectorAll(".preset-btn").forEach((b, idx) => {
-        if (DELAY_PRESETS[idx] === state.delaySelected) b.classList.add("selected");
-      });
-    }
+  const { box: customBox } = buildCustomNumericBox({
+    value: state.delayCustom,
+    placeholder: "min",
+    suffix: "m",
+    maxDigits: 4,
+    isValid: (n) => Number.isInteger(n) && n >= 0 && n <= 1440,
+    onChange: (digits, valid) => {
+      state.delayCustom = digits;
+      const btn = document.getElementById("delay-submit-btn");
+      const target = digits === "" ? state.delaySelected : Number(digits);
+      const ok = valid && target !== currentDelay;
+      if (btn) {
+        btn.disabled = !ok;
+        btn.textContent = target > currentDelay || currentDelay === 0 ? `Set ${formatMinutes(target)}` : `Queue ${formatMinutes(target)}`;
+      }
+      presetRow.querySelectorAll(".preset-btn").forEach((b) => b.classList.remove("selected"));
+      if (digits === "") {
+        presetRow.querySelectorAll(".preset-btn").forEach((b, idx) => {
+          if (DELAY_PRESETS[idx] === state.delaySelected) b.classList.add("selected");
+        });
+      }
+    },
   });
   presetRow.appendChild(customBox);
 

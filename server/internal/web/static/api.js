@@ -53,7 +53,7 @@ export function handleMutationFeedback(res) {
 export function showLogin(passwordConfigured, statusMsg = "") {
   stopLoops();
   if (runtime.embedded) {
-    toast(statusMsg || "NetLock session unauthorized", true);
+    toast(statusMsg || "Unauthorized", true);
     return;
   }
   runtime.mainView.classList.add("hidden");
@@ -81,11 +81,31 @@ export function showMain() {
 export function startLoops() {
   stopLoops();
   state.tickerTimer = setInterval(updateLiveCountdowns, 1000);
+  if (typeof EventSource !== "undefined") {
+    const base = runtime.apiBase.replace(/\/+$/, "");
+    const es = new EventSource(`${base}/v2/admin/events`, { withCredentials: true });
+    es.addEventListener("sync", (event) => {
+      try {
+        const data = JSON.parse(event.data || "{}");
+        if (
+          typeof data.revision === "number" &&
+          data.revision !== state.status?.revision &&
+          !document.hidden &&
+          runtime.modalRoot.classList.contains("hidden")
+        ) {
+          refreshAll(false);
+        }
+      } catch {
+        // ignore malformed event frames
+      }
+    });
+    state.eventSource = es;
+  }
   state.pollTimer = setInterval(() => {
     if (!document.hidden && runtime.modalRoot.classList.contains("hidden")) {
       refreshAll(false);
     }
-  }, 15_000);
+  }, 60_000);
 }
 
 export function stopLoops() {
@@ -93,6 +113,10 @@ export function stopLoops() {
   clearInterval(state.pollTimer);
   state.tickerTimer = null;
   state.pollTimer = null;
+  if (state.eventSource) {
+    state.eventSource.close();
+    state.eventSource = null;
+  }
 }
 
 export function updateLiveCountdowns() {

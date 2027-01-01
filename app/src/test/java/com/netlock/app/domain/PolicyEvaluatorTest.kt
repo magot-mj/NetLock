@@ -4,6 +4,7 @@ import com.netlock.app.model.ClockSnapshot
 import com.netlock.app.model.DAY_MS
 import com.netlock.app.model.DnsConfig
 import com.netlock.app.model.DnsMode
+import com.netlock.app.model.EffectiveMode
 import com.netlock.app.model.GroupPolicy
 import com.netlock.app.model.GroupSnapshot
 import com.netlock.app.model.Hardening
@@ -295,7 +296,8 @@ class PolicyEvaluatorTest {
         )
         val strictEval = PolicyEvaluator.evaluate(strictKsPolicy, clock)
         assertEquals(emptySet<String>(), strictEval.effectiveAllowedInternetPackages)
-        assertEquals(nowEpoch + 600_000L, strictEval.internetBlockEndsAtEpochMs)
+        // Active schedule 22:00..23:00 outlasts 10m KS at 22:30, so block ends at 23:00 (+30m).
+        assertEquals(nowEpoch + 30 * 60_000L, strictEval.internetBlockEndsAtEpochMs)
 
         val essentialKsPolicy = strictKsPolicy.copy(
             killSwitch = strictKsPolicy.killSwitch!!.copy(allowEssentialApps = true)
@@ -562,7 +564,7 @@ class PolicyEvaluatorTest {
         assertEquals(90, eval.effectiveDelayMinutes)
         assertTrue(eval.effectiveHardening.blockDebugging)
         assertEquals(DnsConfig(DnsMode.LOCKED_HOST, "dns.quad9.net"), eval.effectiveDns)
-        assertTrue(eval.effectiveAllowLan)
+        assertFalse(eval.effectiveAllowLan)
         assertEquals(setOf("com.local.app"), eval.effectiveAllowedInternetPackages)
         assertEquals(setOf("com.local.app", "com.blocked.by.group"), eval.effectiveEssentialPackages)
     }
@@ -800,5 +802,259 @@ class PolicyEvaluatorTest {
         assertNull(eval.internetBlockEndsAtEpochMs)
         assertEquals(setOf("com.local", "com.video"), eval.desiredSuspendedPackages)
         assertEquals(emptySet<String>(), eval.effectiveAllowedInternetPackages)
+    }
+
+    @Test
+    fun `time-bound suspendScope upgrades effective suspend ceiling without mutating local suspendMode or loosening stricter local mode`() {
+        val t0 = zdt(2026, 12, 15, 12, 0).toInstant().toEpochMilli() // Tuesday 12:00 UTC
+        val clock = ClockSnapshot(t0, 10_000L, 1, utc)
+        val localPolicy = NetLockPolicy(
+            suspendMode = SuspendMode.CUSTOM,
+            suspendedPackages = setOf("com.local")
+        )
+
+        // Active kill switch with NON_ESSENTIAL upgrades local CUSTOM without mutating policy.
+        val ksNE = KillSwitchState(
+            startedAtEpochMs = t0,
+            endsAtEpochMs = t0 + 30 * 60_000L,
+            durationMs = 30 * 60_000L,
+            startedAtElapsedMs = 10_000L,
+            bootCount = 1,
+            reason = "Focus NE",
+            blockAllInternet = true,
+            allowEssentialApps = true,
+            suspendNonEssential = true,
+            suspendScope = SuspendMode.NON_ESSENTIAL
+        )
+        val evalNE = PolicyEvaluator.evaluate(localPolicy.copy(killSwitch = ksNE), clock)
+        assertTrue(evalNE.suspendNonEssential)
+        assertFalse(evalNE.suspendAllUserApps)
+        assertEquals(SuspendMode.CUSTOM, evalNE.updatedPolicy.suspendMode)
+        assertEquals(setOf("com.local"), evalNE.updatedPolicy.suspendedPackages)
+
+        // Active kill switch with ALL upgrades local CUSTOM to ALL without mutating policy.
+        val evalAll = PolicyEvaluator.evaluate(
+            localPolicy.copy(killSwitch = ksNE.copy(suspendScope = SuspendMode.ALL)),
+            clock
+        )
+        assertTrue(evalAll.suspendAllUserApps)
+        assertFalse(evalAll.suspendNonEssential)
+        assertEquals(SuspendMode.CUSTOM, evalAll.updatedPolicy.suspendMode)
+
+        // After kill switch expires, local CUSTOM policy stays completely intact.
+        val expiredClock = ClockSnapshot(t0 + 31 * 60_000L, 10_000L + 31 * 60_000L, 1, utc)
+        val evalAfter = PolicyEvaluator.evaluate(
+            localPolicy.copy(killSwitch = ksNE.copy(suspendScope = SuspendMode.ALL)),
+            expiredClock
+        )
+        assertFalse(evalAfter.killSwitchActive)
+        assertFalse(evalAfter.suspendAllUserApps)
+        assertFalse(evalAfter.suspendNonEssential)
+        assertEquals(SuspendMode.CUSTOM, evalAfter.updatedPolicy.suspendMode)
+        assertEquals(setOf("com.local"), evalAfter.updatedPolicy.suspendedPackages)
+
+        // Local ALL ignores looser incoming kill switch (CUSTOM) and group schedule (NON_ESSENTIAL).
+        val groupSchedNE = Schedule(
+            id = "g-ne",
+            name = "Group NE",
+            enabled = true,
+            daysOfWeek = setOf(2),
+            startMin = 10 * 60,
+            endMin = 14 * 60,
+            blockAllInternet = false,
+            suspendNonEssential = true,
+            suspendScope = SuspendMode.NON_ESSENTIAL
+        )
+        val localAllEval = PolicyEvaluator.evaluate(
+            NetLockPolicy(
+                suspendMode = SuspendMode.ALL,
+                killSwitch = ksNE.copy(suspendScope = SuspendMode.CUSTOM),
+                groupSnapshot = GroupSnapshot(
+                    groupId = "default",
+                    groupName = "Default",
+                    timezone = "UTC",
+                    policy = GroupPolicy(schedules = mapOf("g-ne" to groupSchedNE))
+                )
+            ),
+            clock
+        )
+        assertTrue(localAllEval.suspendAllUserApps)
+        assertFalse(localAllEval.suspendNonEssential)
+
+        // Group schedule with ALL overrides local CUSTOM only during active window.
+        val groupSchedAll = groupSchedNE.copy(suspendScope = SuspendMode.ALL)
+        val groupAllSnapshot = GroupSnapshot(
+            groupId = "default",
+            groupName = "Default",
+            timezone = "UTC",
+            policy = GroupPolicy(schedules = mapOf("g-ne" to groupSchedAll))
+        )
+        val schedActiveEval = PolicyEvaluator.evaluate(
+            localPolicy.copy(groupSnapshot = groupAllSnapshot),
+            clock
+        )
+        assertTrue(schedActiveEval.suspendAllUserApps)
+        assertEquals(SuspendMode.CUSTOM, schedActiveEval.updatedPolicy.suspendMode)
+
+        val outsideClock = ClockSnapshot(zdt(2026, 12, 15, 15, 0).toInstant().toEpochMilli(), 20_000L, 1, utc)
+        val schedInactiveEval = PolicyEvaluator.evaluate(
+            localPolicy.copy(groupSnapshot = groupAllSnapshot),
+            outsideClock
+        )
+        assertFalse(schedInactiveEval.suspendAllUserApps)
+        assertFalse(schedInactiveEval.suspendNonEssential)
+    }
+
+    @Test
+    fun `allowLan uses strictest-wins merge when synced and local when unsynced`() {
+        val nowEpoch = zdt(2026, 12, 15, 12, 0).toInstant().toEpochMilli()
+        val clock = ClockSnapshot(nowEpoch, 10_000L, 1, utc)
+
+        assertTrue(PolicyEvaluator.evaluate(NetLockPolicy(allowLan = true, groupSnapshot = null), clock).effectiveAllowLan)
+        assertFalse(PolicyEvaluator.evaluate(NetLockPolicy(allowLan = false, groupSnapshot = null), clock).effectiveAllowLan)
+
+        val grpOn = GroupSnapshot("default", "Default", policy = GroupPolicy(allowLan = true))
+        val grpOff = GroupSnapshot("default", "Default", policy = GroupPolicy(allowLan = false))
+
+        assertTrue(PolicyEvaluator.evaluate(NetLockPolicy(allowLan = true, groupSnapshot = grpOn), clock).effectiveAllowLan)
+        assertFalse(PolicyEvaluator.evaluate(NetLockPolicy(allowLan = false, groupSnapshot = grpOn), clock).effectiveAllowLan)
+        assertFalse(PolicyEvaluator.evaluate(NetLockPolicy(allowLan = true, groupSnapshot = grpOff), clock).effectiveAllowLan)
+        assertFalse(PolicyEvaluator.evaluate(NetLockPolicy(allowLan = false, groupSnapshot = grpOff), clock).effectiveAllowLan)
+    }
+
+    @Test
+    fun `internetBlockEndsAtEpochMs returns max active internet window, ignores pending queue, and returns null for 24x7`() {
+        val t0 = zdt(2026, 12, 15, 12, 0).toInstant().toEpochMilli() // Tuesday 12:00 UTC
+        val clock = ClockSnapshot(t0, 10_000L, 1, utc)
+
+        // Pending change matures in 5m, active schedule runs 12:00..14:00 (+120m).
+        val sched2h = Schedule(
+            id = "s2h",
+            name = "Work",
+            enabled = true,
+            daysOfWeek = setOf(2),
+            startMin = 12 * 60,
+            endMin = 14 * 60,
+            blockAllInternet = true
+        )
+        val pending5m = PendingChange(
+            id = "p1",
+            summary = "Delay → 15m",
+            createdAtMs = t0,
+            status = PendingStatus.ACTIVE,
+            startedAtMs = t0,
+            effectiveAtMs = t0 + 5 * 60_000L,
+            durationMs = 5 * 60_000L,
+            createdAtElapsedMs = 10_000L,
+            bootCount = 1,
+            action = PendingAction.DecreaseDelay(15)
+        )
+        val schedEval = PolicyEvaluator.evaluate(
+            NetLockPolicy(schedules = listOf(sched2h), pendingChanges = listOf(pending5m)),
+            clock
+        )
+        assertEquals(t0 + 120 * 60_000L, schedEval.internetBlockEndsAtEpochMs)
+
+        // 24x7 internet-blocking schedule overrides finite kill switch -> null.
+        val sched24x7 = Schedule(
+            id = "s247",
+            name = "Always",
+            enabled = true,
+            daysOfWeek = setOf(1, 2, 3, 4, 5, 6, 7),
+            startMin = 0,
+            endMin = 0,
+            blockAllInternet = true
+        )
+        val ks30m = KillSwitchState(
+            startedAtEpochMs = t0,
+            endsAtEpochMs = t0 + 30 * 60_000L,
+            durationMs = 30 * 60_000L,
+            startedAtElapsedMs = 10_000L,
+            bootCount = 1,
+            blockAllInternet = true
+        )
+        assertNull(
+            PolicyEvaluator.evaluate(NetLockPolicy(schedules = listOf(sched24x7), killSwitch = ks30m), clock)
+                .internetBlockEndsAtEpochMs
+        )
+
+        // Finite kill switch longer than finite schedule -> kill switch end.
+        assertEquals(
+            t0 + 180 * 60_000L,
+            PolicyEvaluator.evaluate(
+                NetLockPolicy(
+                    schedules = listOf(sched2h),
+                    killSwitch = ks30m.copy(endsAtEpochMs = t0 + 180 * 60_000L, durationMs = 180 * 60_000L)
+                ),
+                clock
+            ).internetBlockEndsAtEpochMs
+        )
+    }
+
+    @Test
+    fun `effectiveMode classifies all five modes and keeps empty-allowlist Lock as LOCK`() {
+        val t0 = zdt(2026, 12, 15, 12, 0).toInstant().toEpochMilli()
+        val clock = ClockSnapshot(t0, 10_000L, 1, utc)
+
+        assertEquals(EffectiveMode.UNLOCKED, PolicyEvaluator.evaluate(NetLockPolicy(), clock).effectiveMode)
+
+        val ksBase = KillSwitchState(
+            startedAtEpochMs = t0,
+            endsAtEpochMs = t0 + 30 * 60_000L,
+            durationMs = 30 * 60_000L,
+            startedAtElapsedMs = 10_000L,
+            bootCount = 1
+        )
+        assertEquals(
+            EffectiveMode.FREEZE,
+            PolicyEvaluator.evaluate(
+                NetLockPolicy(
+                    suspendMode = SuspendMode.NON_ESSENTIAL,
+                    killSwitch = ksBase.copy(blockAllInternet = false, suspendNonEssential = true)
+                ),
+                clock
+            ).effectiveMode
+        )
+        assertEquals(
+            EffectiveMode.FREEZE,
+            PolicyEvaluator.evaluate(
+                NetLockPolicy(
+                    suspendMode = SuspendMode.CUSTOM,
+                    suspendedPackages = setOf("com.foo"),
+                    killSwitch = ksBase.copy(blockAllInternet = false, suspendNonEssential = true)
+                ),
+                clock
+            ).effectiveMode
+        )
+        assertEquals(
+            EffectiveMode.LOCK,
+            PolicyEvaluator.evaluate(
+                NetLockPolicy(
+                    allowedPackages = emptySet(),
+                    killSwitch = ksBase.copy(blockAllInternet = true, allowEssentialApps = true, suspendNonEssential = false)
+                ),
+                clock
+            ).effectiveMode
+        )
+        assertEquals(
+            EffectiveMode.FOCUS,
+            PolicyEvaluator.evaluate(
+                NetLockPolicy(
+                    suspendMode = SuspendMode.NON_ESSENTIAL,
+                    killSwitch = ksBase.copy(blockAllInternet = true, allowEssentialApps = true, suspendNonEssential = true)
+                ),
+                clock
+            ).effectiveMode
+        )
+        assertEquals(
+            EffectiveMode.BLACKOUT,
+            PolicyEvaluator.evaluate(
+                NetLockPolicy(
+                    suspendMode = SuspendMode.NON_ESSENTIAL,
+                    killSwitch = ksBase.copy(blockAllInternet = true, allowEssentialApps = false, suspendNonEssential = true)
+                ),
+                clock
+            ).effectiveMode
+        )
     }
 }

@@ -172,6 +172,7 @@ func (s *Server) handleCreateGroup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.events.notifyManifest()
 	snap := cloneGroup(grp)
 	s.mu.Unlock()
 
@@ -232,6 +233,7 @@ func (s *Server) handleDeleteGroup(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	s.events.notifyManifest()
 	s.mu.Unlock()
 
 	writeJSON(w, http.StatusOK, model.MutationResult{
@@ -314,7 +316,7 @@ func (s *Server) handleGroupKillSwitch(w http.ResponseWriter, r *http.Request) {
 		allowEss = *req.AllowEssentialApps
 	}
 	s.mutateGroup(w, r, func(grp *model.Group, actor string, nowMs int64) (policy.Outcome, int, error) {
-		out, err := policy.RequestGroupKillSwitch(s.state, grp, req.DurationMinutes, blockNet, allowEss, req.SuspendNonEssential, req.Reason, actor, nowMs)
+		out, err := policy.RequestGroupKillSwitch(s.state, grp, req.DurationMinutes, req.Extend, blockNet, allowEss, req.SuspendNonEssential, req.SuspendScope, req.Reason, actor, nowMs)
 		return out, http.StatusBadRequest, err
 	})
 }

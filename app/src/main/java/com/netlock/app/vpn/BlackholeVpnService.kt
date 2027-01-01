@@ -81,16 +81,16 @@ class BlackholeVpnService : VpnService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val lanSuffix = if (allowLan) " • LAN allowed" else ""
+        val lanSuffix = if (allowLan) " · LAN" else ""
         val statusText = if (allowedAppsCount > 0) {
-            "Internet locked ($allowedAppsCount essential app(s) allowed)$lanSuffix."
+            "$allowedAppsCount essential$lanSuffix"
         } else {
-            "All IPv4 and IPv6 traffic is locked$lanSuffix."
+            "All blocked$lanSuffix"
         }
 
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_netlock)
-            .setContentTitle("NetLock Internet Lock Active")
+            .setContentTitle("Internet locked")
             .setContentText(statusText)
             .setOngoing(true)
             .setOnlyAlertOnce(true)

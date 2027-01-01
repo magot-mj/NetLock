@@ -504,27 +504,54 @@ select.field {
 
 .custom-input {
   width: 100%;
+  min-width: 1ch;
   border: none;
   background: transparent;
   color: var(--text);
   font: inherit;
   font-size: 12px;
   font-weight: 500;
+  font-variant-numeric: tabular-nums;
   text-align: center;
   outline: none;
   padding: 0;
 }
 
-.custom-box.active .custom-input {
+.custom-suffix {
+  font-size: 12px;
+  font-weight: 500;
+  opacity: 0.72;
+  pointer-events: none;
+  user-select: none;
+  margin-left: 1px;
+  color: var(--text);
+}
+
+.custom-box.active .custom-input,
+.custom-box.active .custom-suffix {
   color: var(--accent-fg);
 }
 
-.custom-box.invalid .custom-input {
+.custom-box.invalid .custom-input,
+.custom-box.invalid .custom-suffix {
   color: var(--danger-fg);
 }
 
 .custom-input::placeholder {
   color: var(--text-dim);
+}
+
+.ks-extend-row {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 5px;
+}
+
+.ks-extend-custom {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 6px;
+  align-items: center;
 }
 
 /* Day circles */
@@ -837,10 +864,6 @@ select.field {
   align-items: start;
 }
 
-.desk-grid > .groups-rail {
-  display: none;
-}
-
 .groups-rail {
   padding: 12px;
   gap: 8px;
@@ -978,10 +1001,7 @@ select.field {
     display: none;
   }
   .desk-grid {
-    grid-template-columns: minmax(175px, 18%) minmax(260px, 28%) minmax(0, 1fr);
-  }
-  .desk-grid > .groups-rail {
-    display: flex;
+    grid-template-columns: minmax(220px, 22%) minmax(260px, 27%) minmax(0, 1fr);
   }
 }
 

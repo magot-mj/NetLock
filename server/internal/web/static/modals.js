@@ -3,6 +3,7 @@ import {
   ICONS,
   buildAppDatalist,
   buildAppRowInfo,
+  buildCustomNumericBox,
   el,
   formatMinHHMM,
   groupAppCatalog,
@@ -127,7 +128,7 @@ function openPackageListModal({ grp, titlePrefix, datalistId, field, endpointSuf
 export function openRestrictedModal(grp) {
   openPackageListModal({
     grp,
-    titlePrefix: "Restricted",
+    titlePrefix: "Restrict",
     datalistId: "netlock-restricted-apps-dl",
     field: "restrictedPackages",
     endpointSuffix: "restricted-apps",
@@ -242,9 +243,11 @@ export function openScheduleModal(grp, existing) {
         blockAllInternet: true,
         allowEssentialApps: true,
         suspendNonEssential: false,
+        suspendScope: "CUSTOM",
         blockedPackages: [],
         expiresAtMs: 0,
       };
+  if (!draft.suspendScope) draft.suspendScope = "CUSTOM";
 
   let expiryDays =
     existing && existing.expiresAtMs > nowMs()
@@ -300,6 +303,7 @@ export function openScheduleModal(grp, existing) {
     : (draft.blockAllInternet && draft.suspendNonEssential ? "focus" : "lock");
 
   const modeRow = el("div", { class: "ks-controls" });
+  const scopeRow = el("div", { class: "ks-controls" });
   const essInput = el("input", {
     type: "checkbox",
     checked: Boolean(draft.allowEssentialApps),
@@ -341,21 +345,48 @@ export function openScheduleModal(grp, existing) {
         onclick: () => applyMode("freeze"),
       })
     );
+    scopeRow.replaceChildren(
+      ...([
+        ["CUSTOM", "Custom"],
+        ["NON_ESSENTIAL", "Non-essential"],
+        ["ALL", "All"],
+      ].map(([val, label]) =>
+        el("button", {
+          type: "button",
+          class: `pill${(draft.suspendScope || "CUSTOM") === val ? " selected" : ""}`,
+          text: label,
+          onclick: () => {
+            draft.suspendScope = val;
+            renderModeControls();
+          },
+        })
+      ))
+    );
+    scopeRow.classList.toggle("hidden", mode === "lock");
     essInput.checked = Boolean(draft.allowEssentialApps);
     essRow.classList.toggle("hidden", mode === "freeze");
   };
   renderModeControls();
 
   const expRow = el("div", { class: "preset-row-4" });
-  const expCustomInput = el("input", {
-    type: "text",
-    inputmode: "numeric",
-    maxlength: "2",
-    class: "custom-input",
-    placeholder: "d",
+  const expCustom = buildCustomNumericBox({
     value: "",
+    placeholder: "days",
+    suffix: "d",
+    maxDigits: 2,
+    isValid: (n) => Number.isInteger(n) && n >= 1 && n <= 90,
+    onChange: (digits) => {
+      customExpiry = digits;
+      expiryTouched = true;
+      expRow.querySelectorAll(".preset-btn").forEach((b) => b.classList.remove("selected"));
+      if (digits === "") {
+        expRow.querySelectorAll(".preset-btn").forEach((b, idx) => {
+          if (EXPIRY_PRESETS[idx] === expiryDays) b.classList.add("selected");
+        });
+      }
+      updateSaveState();
+    },
   });
-  const expCustomBox = el("div", { class: "custom-box" }, [expCustomInput]);
   const renderExpPresets = () => {
     expRow.replaceChildren();
     for (const d of EXPIRY_PRESETS) {
@@ -369,32 +400,15 @@ export function openScheduleModal(grp, existing) {
             expiryDays = d;
             customExpiry = "";
             expiryTouched = true;
-            expCustomInput.value = "";
-            expCustomBox.className = "custom-box";
+            expCustom.setValue("");
             renderExpPresets();
             updateSaveState();
           },
         })
       );
     }
-    expRow.appendChild(expCustomBox);
+    expRow.appendChild(expCustom.box);
   };
-  expCustomInput.addEventListener("focus", () => {
-    expCustomInput.value = customExpiry;
-  });
-  expCustomInput.addEventListener("blur", () => {
-    expCustomInput.value = customExpiry ? `${customExpiry}d` : "";
-  });
-  expCustomInput.addEventListener("input", () => {
-    const digits = expCustomInput.value.replace(/\D/g, "").slice(0, 2);
-    customExpiry = digits;
-    expCustomInput.value = digits;
-    expiryTouched = true;
-    const valid = digits === "" || (Number(digits) >= 1 && Number(digits) <= 90);
-    expCustomBox.className = `custom-box${digits ? (valid ? " active" : " invalid") : ""}`;
-    expRow.querySelectorAll(".preset-btn").forEach((b) => b.classList.remove("selected"));
-    updateSaveState();
-  });
   renderExpPresets();
 
   const saveBtn = el("button", {
@@ -416,6 +430,7 @@ export function openScheduleModal(grp, existing) {
         blockAllInternet: draft.blockAllInternet,
         allowEssentialApps: draft.blockAllInternet ? draft.allowEssentialApps : true,
         suspendNonEssential: draft.suspendNonEssential,
+        suspendScope: draft.suspendNonEssential ? (draft.suspendScope || "CUSTOM") : "CUSTOM",
         blockedPackages: draft.blockedPackages,
         expiresAtMs: expiryTouched || isNew ? nowMs() + expVal * DAY_MS : existing.expiresAtMs,
       };
@@ -453,6 +468,7 @@ export function openScheduleModal(grp, existing) {
     el("div", { class: "time-grid" }, [startInput, el("span", { class: "muted center", text: "–" }), endInput]),
     el("hr", { class: "divider" }),
     modeRow,
+    scopeRow,
     essRow,
     el("hr", { class: "divider" }),
     el("span", { class: "xs muted", text: "Expires" }),

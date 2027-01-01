@@ -6,16 +6,16 @@ import {
   sortedGroupIds,
   state,
   syncDraftsFromGroup,
+  wideMQ,
 } from "./state.js";
 import { ICONS, el } from "./dom.js";
 import { doLogout, fetchAudit } from "./api.js";
 import { confirmDeleteGroup, openCreateGroupModal } from "./modals.js";
 import {
+  buildAppsCard,
   buildDnsCard,
   buildKillSwitchCard,
   buildLocksCard,
-  buildRestrictedCard,
-  buildSuspendedCard,
 } from "./view-controls.js";
 import {
   buildAuditSection,
@@ -183,14 +183,6 @@ function renderDesktop(grp) {
     state.tab = "schedules";
   }
 
-  const leftRail = el("aside", { class: "stack-md" }, [
-    buildKillSwitchCard(grp),
-    buildRestrictedCard(grp),
-    buildSuspendedCard(grp),
-    buildLocksCard(grp),
-    buildDnsCard(grp),
-  ]);
-
   const tabStrip = el("nav", { class: "tabs-4", role: "tablist", "aria-label": "Workspace" },
     [
       ["schedules", "Schedules"],
@@ -221,9 +213,31 @@ function renderDesktop(grp) {
 
   const rightWorkspace = el("main", { class: "stack-md" }, [tabStrip, tabContent]);
 
+  let gridChildren;
+  if (wideMQ.matches) {
+    const col1 = el("aside", { class: "stack-md" }, [
+      buildGroupsRail(),
+      buildLocksCard(grp),
+    ]);
+    const col2 = el("aside", { class: "stack-md" }, [
+      buildKillSwitchCard(grp),
+      buildAppsCard(grp),
+      buildDnsCard(grp),
+    ]);
+    gridChildren = [col1, col2, rightWorkspace];
+  } else {
+    const leftRail = el("aside", { class: "stack-md" }, [
+      buildKillSwitchCard(grp),
+      buildAppsCard(grp),
+      buildLocksCard(grp),
+      buildDnsCard(grp),
+    ]);
+    gridChildren = [leftRail, rightWorkspace];
+  }
+
   runtime.dashboardRoot.replaceChildren(
     header,
-    el("div", { class: "desk-grid" }, [buildGroupsRail(), leftRail, rightWorkspace])
+    el("div", { class: "desk-grid" }, gridChildren)
   );
 }
 
@@ -281,8 +295,7 @@ function renderMobile(grp) {
   else if (state.tab === "settings") {
     body = el("div", { class: "stack-md" }, [
       buildKillSwitchCard(grp),
-      buildRestrictedCard(grp),
-      buildSuspendedCard(grp),
+      buildAppsCard(grp),
       buildLocksCard(grp),
       buildDnsCard(grp),
     ]);

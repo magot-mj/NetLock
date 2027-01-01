@@ -71,6 +71,7 @@ func DefaultPolicy() GroupPolicy {
 		Dns:                DefaultDnsConfig(),
 		RestrictedPackages: []string{},
 		SuspendedPackages:  []string{},
+		RemoteKillSwitch:   RemoteKillSwitch{SuspendScope: SuspendModeCustom},
 		AllowLan:           false,
 	}
 }

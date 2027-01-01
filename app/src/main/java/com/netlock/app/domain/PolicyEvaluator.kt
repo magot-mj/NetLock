@@ -3,6 +3,7 @@ package com.netlock.app.domain
 import com.netlock.app.model.ClockSnapshot
 import com.netlock.app.model.DnsConfig
 import com.netlock.app.model.DnsMode
+import com.netlock.app.model.EffectiveMode
 import com.netlock.app.model.EvaluationResult
 import com.netlock.app.model.Hardening
 import com.netlock.app.model.NetLockPolicy
@@ -345,9 +346,21 @@ object PolicyEvaluator {
             activeLocalSchedules.any { it.suspendNonEssential } ||
             activeGroupSchedules.any { it.suspendNonEssential }
 
-        val suspendAllUserApps = suspendTriggered && working.suspendMode == SuspendMode.ALL
-        val suspendNonEssential = suspendTriggered && working.suspendMode == SuspendMode.NON_ESSENTIAL
-        val localCustomSuspended = if (suspendTriggered && working.suspendMode == SuspendMode.CUSTOM) {
+        val ksScope = if (killSwitchActive && working.killSwitch?.suspendNonEssential == true) {
+            working.killSwitch.suspendScope
+        } else {
+            SuspendMode.CUSTOM
+        }
+        val schedScope = allActiveSchedules
+            .filter { it.suspendNonEssential }
+            .maxByOrNull { DelayClassifier.suspendModeRank(it.suspendScope) }
+            ?.suspendScope ?: SuspendMode.CUSTOM
+        val effectiveSuspendMode = listOf(working.suspendMode, ksScope, schedScope)
+            .maxBy { DelayClassifier.suspendModeRank(it) }
+
+        val suspendAllUserApps = suspendTriggered && effectiveSuspendMode == SuspendMode.ALL
+        val suspendNonEssential = suspendTriggered && effectiveSuspendMode == SuspendMode.NON_ESSENTIAL
+        val localCustomSuspended = if (suspendTriggered && effectiveSuspendMode == SuspendMode.CUSTOM) {
             working.suspendedPackages
         } else {
             emptySet()
@@ -373,7 +386,11 @@ object PolicyEvaluator {
             emptySet()
         }
 
-        val effectiveAllowLan = working.allowLan || (groupSnapshot?.policy?.allowLan == true)
+        val effectiveAllowLan = if (groupSnapshot != null) {
+            working.allowLan && groupSnapshot.policy.allowLan
+        } else {
+            working.allowLan
+        }
         val effectiveHardening = mergeStricterHardening(working.hardening, groupSnapshot?.policy?.hardening)
         val effectiveDns = mergeStricterDns(working.dns, groupSnapshot?.policy?.dns)
         val effectiveDelayMinutes = working.effectiveDelayMinutes()
@@ -397,10 +414,30 @@ object PolicyEvaluator {
             groupZdt = groupZdt
         )
 
-        val internetBlockEndsAtEpochMs = when {
-            !blockAllInternet -> null
-            ksBlocksInternet -> clock.epochMs + killSwitchRemainingMs
-            else -> nextTransitionEpochMs
+        val internetBlockEndsAtEpochMs = if (!blockAllInternet) {
+            null
+        } else {
+            val activeNetWindows = buildList<Long?> {
+                if (ksBlocksInternet) {
+                    add(clock.epochMs + killSwitchRemainingMs)
+                }
+                activeLocalSchedules
+                    .filter { it.blockAllInternet }
+                    .forEach { add(activeWindowEnd(it, localZdt, clock.epochMs).endEpochMs) }
+                activeGroupSchedules
+                    .filter { it.blockAllInternet }
+                    .forEach { add(activeWindowEnd(it, groupZdt, clock.epochMs).endEpochMs) }
+            }
+            if (activeNetWindows.any { it == null }) null else activeNetWindows.filterNotNull().maxOrNull()
+        }
+
+        val suspendActive = suspendAllUserApps || suspendNonEssential || desiredSuspendedPackages.isNotEmpty()
+        val effectiveMode = when {
+            blockAllInternet && suspendActive && anyActiveBlocksEssentialInternet -> EffectiveMode.BLACKOUT
+            blockAllInternet && suspendActive -> EffectiveMode.FOCUS
+            blockAllInternet -> EffectiveMode.LOCK
+            suspendActive -> EffectiveMode.FREEZE
+            else -> EffectiveMode.UNLOCKED
         }
 
         return EvaluationResult(
@@ -412,8 +449,10 @@ object PolicyEvaluator {
             activeGroupScheduleIds = activeGroupScheduleIds,
             blockAllInternet = blockAllInternet,
             effectiveAllowLan = effectiveAllowLan,
+            effectiveSuspendMode = effectiveSuspendMode,
             suspendNonEssential = suspendNonEssential,
             suspendAllUserApps = suspendAllUserApps,
+            effectiveMode = effectiveMode,
             desiredSuspendedPackages = desiredSuspendedPackages,
             effectiveEssentialPackages = effectiveEssentialPackages,
             effectiveAllowedInternetPackages = effectiveAllowedInternetPackages,

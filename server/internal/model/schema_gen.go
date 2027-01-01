@@ -28,6 +28,14 @@ const (
 	PendingStatusLockedIn PendingStatus = "LOCKED_IN"
 )
 
+type SuspendMode string
+
+const (
+	SuspendModeCustom       SuspendMode = "CUSTOM"
+	SuspendModeNonEssential SuspendMode = "NON_ESSENTIAL"
+	SuspendModeAll          SuspendMode = "ALL"
+)
+
 type Hardening struct {
 	LockVpn           bool `json:"lockVpn"`
 	LockPrivateDns    bool `json:"lockPrivateDns"`
@@ -44,28 +52,30 @@ type DnsConfig struct {
 }
 
 type Schedule struct {
-	Id                  string   `json:"id"`
-	Name                string   `json:"name"`
-	Enabled             bool     `json:"enabled"`
-	DaysOfWeek          []int    `json:"daysOfWeek"`
-	StartMin            int      `json:"startMin"`
-	EndMin              int      `json:"endMin"`
-	BlockAllInternet    bool     `json:"blockAllInternet"`
-	AllowEssentialApps  bool     `json:"allowEssentialApps"`
-	SuspendNonEssential bool     `json:"suspendNonEssential"`
-	BlockedPackages     []string `json:"blockedPackages"`
-	ExpiresAtMs         int64    `json:"expiresAtMs"`
-	UpdatedAtMs         int64    `json:"updatedAtMs"`
+	Id                  string      `json:"id"`
+	Name                string      `json:"name"`
+	Enabled             bool        `json:"enabled"`
+	DaysOfWeek          []int       `json:"daysOfWeek"`
+	StartMin            int         `json:"startMin"`
+	EndMin              int         `json:"endMin"`
+	BlockAllInternet    bool        `json:"blockAllInternet"`
+	AllowEssentialApps  bool        `json:"allowEssentialApps"`
+	SuspendNonEssential bool        `json:"suspendNonEssential"`
+	SuspendScope        SuspendMode `json:"suspendScope"`
+	BlockedPackages     []string    `json:"blockedPackages"`
+	ExpiresAtMs         int64       `json:"expiresAtMs"`
+	UpdatedAtMs         int64       `json:"updatedAtMs"`
 }
 
 type RemoteKillSwitch struct {
-	Id                  string `json:"id"`
-	IssuedAtMs          int64  `json:"issuedAtMs"`
-	ExpiresAtMs         int64  `json:"expiresAtMs"`
-	BlockAllInternet    bool   `json:"blockAllInternet"`
-	AllowEssentialApps  bool   `json:"allowEssentialApps"`
-	SuspendNonEssential bool   `json:"suspendNonEssential"`
-	Reason              string `json:"reason"`
+	Id                  string      `json:"id"`
+	IssuedAtMs          int64       `json:"issuedAtMs"`
+	ExpiresAtMs         int64       `json:"expiresAtMs"`
+	BlockAllInternet    bool        `json:"blockAllInternet"`
+	AllowEssentialApps  bool        `json:"allowEssentialApps"`
+	SuspendNonEssential bool        `json:"suspendNonEssential"`
+	SuspendScope        SuspendMode `json:"suspendScope"`
+	Reason              string      `json:"reason"`
 }
 
 type GroupPolicy struct {

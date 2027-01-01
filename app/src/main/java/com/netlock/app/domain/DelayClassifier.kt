@@ -38,19 +38,21 @@ object DelayClassifier {
         reason: String = "Kill Switch",
         allowEssentialApps: Boolean = true,
         suspendNonEssential: Boolean = false,
-        blockAllInternet: Boolean = true
+        blockAllInternet: Boolean = true,
+        suspendScope: SuspendMode = SuspendMode.CUSTOM
     ): MutationOutcome {
         if (durationMs < MIN_KILL_SWITCH_MS) {
-            return MutationOutcome.Rejected("Kill switch duration must be at least 1 minute.")
+            return MutationOutcome.Rejected("Min 1m")
         }
 
+        val normalizedReqScope = if (suspendNonEssential) suspendScope else SuspendMode.CUSTOM
         val existing = policy.killSwitch
         if (existing == null) {
             if (!blockAllInternet && !suspendNonEssential) {
-                return MutationOutcome.Rejected("Choose internet blocking or app suspension.")
+                return MutationOutcome.Rejected("Pick a lock mode")
             }
             if (durationMs > MAX_KILL_SWITCH_MS) {
-                return MutationOutcome.Rejected("Kill switch duration cannot exceed 30 days.")
+                return MutationOutcome.Rejected("Max 30d")
             }
             val state = KillSwitchState(
                 startedAtEpochMs = clock.epochMs,
@@ -61,11 +63,12 @@ object DelayClassifier {
                 reason = reason,
                 blockAllInternet = blockAllInternet,
                 allowEssentialApps = if (blockAllInternet) allowEssentialApps else true,
-                suspendNonEssential = suspendNonEssential
+                suspendNonEssential = suspendNonEssential,
+                suspendScope = normalizedReqScope
             )
             return MutationOutcome.AppliedImmediately(
                 policy = policy.copy(killSwitch = state),
-                message = "Kill Switch engaged."
+                message = "Locked"
             )
         }
 
@@ -79,22 +82,26 @@ object DelayClassifier {
 
         if (!isExtension) {
             if (!blockAllInternet && !suspendNonEssential) {
-                return MutationOutcome.Rejected("Choose internet blocking or app suspension.")
+                return MutationOutcome.Rejected("Pick a lock mode")
             }
             if (durationMs <= currentRemaining) {
-                return MutationOutcome.Rejected(
-                    "Kill Switch is already active. You can extend it, not shorten it."
-                )
+                return MutationOutcome.Rejected("Already active")
             }
             if (durationMs > MAX_KILL_SWITCH_MS) {
-                return MutationOutcome.Rejected("Kill switch total duration cannot exceed 30 days.")
+                return MutationOutcome.Rejected("Max 30d")
             }
-            // One-way tightening while active: internet false -> true, essential blocked sticks, suspend false -> true.
+            // One-way tightening while active: internet false -> true, essential blocked sticks, suspend false -> true, scope monotonic.
             val curBlocksEss = existing.blockAllInternet && !existing.allowEssentialApps
             val reqBlocksEss = blockAllInternet && !allowEssentialApps
             val nextBlockInternet = existing.blockAllInternet || blockAllInternet
             val nextAllowEssential = !(curBlocksEss || reqBlocksEss)
             val nextSuspendNonEssential = existing.suspendNonEssential || suspendNonEssential
+            val curScope = if (existing.suspendNonEssential) existing.suspendScope else SuspendMode.CUSTOM
+            val nextSuspendScope = if (nextSuspendNonEssential) {
+                maxSuspendMode(curScope, normalizedReqScope)
+            } else {
+                SuspendMode.CUSTOM
+            }
 
             val added = durationMs - currentRemaining
             val updated = existing.copy(
@@ -102,66 +109,90 @@ object DelayClassifier {
                 durationMs = existing.durationMs + added,
                 blockAllInternet = nextBlockInternet,
                 allowEssentialApps = nextAllowEssential,
-                suspendNonEssential = nextSuspendNonEssential
+                suspendNonEssential = nextSuspendNonEssential,
+                suspendScope = nextSuspendScope
             )
             return MutationOutcome.AppliedImmediately(
                 policy = policy.copy(killSwitch = updated),
-                message = "Kill Switch extended."
+                message = "Extended"
             )
         }
 
         if (durationMs > MAX_KILL_SWITCH_MS - currentRemaining) {
-            return MutationOutcome.Rejected("Kill switch total duration cannot exceed 30 days.")
+            return MutationOutcome.Rejected("Max 30d")
         }
         val extended = existing.copy(
             endsAtEpochMs = maxOf(existing.endsAtEpochMs, clock.epochMs + currentRemaining) + durationMs,
             durationMs = existing.durationMs + durationMs,
             blockAllInternet = existing.blockAllInternet,
             allowEssentialApps = existing.allowEssentialApps,
-            suspendNonEssential = existing.suspendNonEssential
+            suspendNonEssential = existing.suspendNonEssential,
+            suspendScope = existing.suspendScope
         )
         return MutationOutcome.AppliedImmediately(
             policy = policy.copy(killSwitch = extended),
-            message = "Kill Switch extended."
+            message = "Extended"
         )
     }
 
     fun tightenKillSwitchBlockInternet(policy: NetLockPolicy): MutationOutcome {
         val existing = policy.killSwitch
-            ?: return MutationOutcome.Rejected("Kill Switch is not active.")
+            ?: return MutationOutcome.Rejected("Not active")
         if (existing.blockAllInternet) {
-            return MutationOutcome.AppliedImmediately(policy, "Internet is already blocked.")
+            return MutationOutcome.AppliedImmediately(policy, "Unchanged")
         }
         return MutationOutcome.AppliedImmediately(
             policy = policy.copy(killSwitch = existing.copy(blockAllInternet = true)),
-            message = "Internet blocked for the rest of this lock."
+            message = "Tightened"
         )
     }
 
     fun tightenKillSwitchDisableEssentialApps(policy: NetLockPolicy): MutationOutcome {
         val existing = policy.killSwitch
-            ?: return MutationOutcome.Rejected("Kill Switch is not active.")
+            ?: return MutationOutcome.Rejected("Not active")
         if (!existing.blockAllInternet) {
-            return MutationOutcome.Rejected("Internet is not blocked for this lock.")
+            return MutationOutcome.Rejected("Internet not locked")
         }
         if (!existing.allowEssentialApps) {
-            return MutationOutcome.AppliedImmediately(policy, "Essential apps are already blocked.")
+            return MutationOutcome.AppliedImmediately(policy, "Unchanged")
         }
         return MutationOutcome.AppliedImmediately(
             policy = policy.copy(killSwitch = existing.copy(allowEssentialApps = false)),
-            message = "Essential apps blocked for the rest of this Kill Switch."
+            message = "Tightened"
         )
     }
 
     fun tightenKillSwitchSuspendNonEssential(policy: NetLockPolicy): MutationOutcome {
         val existing = policy.killSwitch
-            ?: return MutationOutcome.Rejected("Kill Switch is not active.")
+            ?: return MutationOutcome.Rejected("Not active")
         if (existing.suspendNonEssential) {
-            return MutationOutcome.AppliedImmediately(policy, "Non-essential apps are already suspended.")
+            return MutationOutcome.AppliedImmediately(policy, "Unchanged")
         }
         return MutationOutcome.AppliedImmediately(
             policy = policy.copy(killSwitch = existing.copy(suspendNonEssential = true)),
-            message = "Non-essential apps suspended for the rest of this Kill Switch."
+            message = "Tightened"
+        )
+    }
+
+    fun tightenKillSwitchSuspendScope(
+        policy: NetLockPolicy,
+        targetScope: SuspendMode
+    ): MutationOutcome {
+        val existing = policy.killSwitch
+            ?: return MutationOutcome.Rejected("Not active")
+        val curScope = if (existing.suspendNonEssential) existing.suspendScope else SuspendMode.CUSTOM
+        val nextScope = maxSuspendMode(curScope, targetScope)
+        if (existing.suspendNonEssential && nextScope == existing.suspendScope) {
+            return MutationOutcome.AppliedImmediately(policy, "Unchanged")
+        }
+        return MutationOutcome.AppliedImmediately(
+            policy = policy.copy(
+                killSwitch = existing.copy(
+                    suspendNonEssential = true,
+                    suspendScope = nextScope
+                )
+            ),
+            message = "Tightened"
         )
     }
 
@@ -171,20 +202,20 @@ object DelayClassifier {
         clock: ClockSnapshot
     ): MutationOutcome {
         if (newDelayMinutes < 0) {
-            return MutationOutcome.Rejected("Delay cannot be negative.")
+            return MutationOutcome.Rejected("Min 0m")
         }
         if (newDelayMinutes > MAX_DELAY_MINUTES) {
-            return MutationOutcome.Rejected("Delay cannot exceed 24 hours ($MAX_DELAY_MINUTES min).")
+            return MutationOutcome.Rejected("Max 24h")
         }
         if (newDelayMinutes == policy.delayMinutes) {
-            return MutationOutcome.AppliedImmediately(policy, "Delay is already $newDelayMinutes min.")
+            return MutationOutcome.AppliedImmediately(policy, "Unchanged")
         }
         val effectiveDelay = policy.effectiveDelayMinutes()
         if (newDelayMinutes > policy.delayMinutes || effectiveDelay == 0) {
             val cleaned = cancelByDedupKey(policy.copy(delayMinutes = newDelayMinutes), "delay", clock)
             return MutationOutcome.AppliedImmediately(
                 policy = cleaned,
-                message = "Delay updated to ${formatMinutes(newDelayMinutes)}."
+                message = "Delay · ${formatMinutes(newDelayMinutes)}"
             )
         }
         return queueChange(
@@ -202,13 +233,13 @@ object DelayClassifier {
         clock: ClockSnapshot? = null
     ): MutationOutcome {
         if (schedule.name.isBlank()) {
-            return MutationOutcome.Rejected("Schedule name cannot be blank.")
+            return MutationOutcome.Rejected("Name required")
         }
         if (schedule.daysOfWeek.isEmpty()) {
-            return MutationOutcome.Rejected("Select at least one day of the week.")
+            return MutationOutcome.Rejected("Pick at least 1 day")
         }
         if (!schedule.blockAllInternet && !schedule.suspendNonEssential && schedule.blockedPackages.isEmpty()) {
-            return MutationOutcome.Rejected("Choose whole-internet blocking, suspend others, or at least one app.")
+            return MutationOutcome.Rejected("Pick a lock mode")
         }
         val effectiveClock = clock ?: ClockSnapshot(
             epochMs = schedule.updatedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
@@ -221,7 +252,7 @@ object DelayClassifier {
             stamp + DEFAULT_SCHEDULE_EXPIRY_MS
         } else {
             if (schedule.expiresAtMs <= stamp || schedule.expiresAtMs > stamp + MAX_SCHEDULE_EXPIRY_MS) {
-                return MutationOutcome.Rejected("Schedule expiry must be between 1 and 90 days from now.")
+                return MutationOutcome.Rejected("Expiry 1–90d")
             }
             schedule.expiresAtMs
         }
@@ -233,7 +264,7 @@ object DelayClassifier {
         )
         return MutationOutcome.AppliedImmediately(
             policy = cleaned,
-            message = "Schedule '${stamped.name}' added."
+            message = "Saved"
         )
     }
 
@@ -243,7 +274,7 @@ object DelayClassifier {
         clock: ClockSnapshot
     ): MutationOutcome {
         val target = policy.schedules.find { it.id == scheduleId }
-            ?: return MutationOutcome.Rejected("Schedule not found.")
+            ?: return MutationOutcome.Rejected("Not found")
         val action = PendingAction.DeleteSchedule(scheduleId)
         val lockedIn = PolicyEvaluator.hasActiveLockIn(policy, action, clock)
 
@@ -255,7 +286,7 @@ object DelayClassifier {
             )
             return MutationOutcome.AppliedImmediately(
                 policy = cleaned,
-                message = "Schedule '${target.name}' deleted."
+                message = "Deleted"
             )
         }
 
@@ -275,10 +306,10 @@ object DelayClassifier {
         clock: ClockSnapshot
     ): MutationOutcome {
         val target = policy.schedules.find { it.id == scheduleId }
-            ?: return MutationOutcome.Rejected("Schedule not found.")
+            ?: return MutationOutcome.Rejected("Not found")
 
         if (target.enabled == enable) {
-            return MutationOutcome.AppliedImmediately(policy, "No change.")
+            return MutationOutcome.AppliedImmediately(policy, "Unchanged")
         }
 
         if (enable) {
@@ -302,9 +333,9 @@ object DelayClassifier {
             return MutationOutcome.AppliedImmediately(
                 policy = cleaned,
                 message = if (refreshedExpiry != target.expiresAtMs) {
-                    "Schedule '${target.name}' reactivated for 30 days."
+                    "Reactivated · 30d"
                 } else {
-                    "Schedule '${target.name}' enabled."
+                    "Saved"
                 }
             )
         }
@@ -322,7 +353,7 @@ object DelayClassifier {
             )
             return MutationOutcome.AppliedImmediately(
                 policy = cleaned,
-                message = "Schedule '${target.name}' disabled."
+                message = "Saved"
             )
         }
 
@@ -341,13 +372,13 @@ object DelayClassifier {
         clock: ClockSnapshot
     ): MutationOutcome {
         if (updated.name.isBlank()) {
-            return MutationOutcome.Rejected("Schedule name cannot be blank.")
+            return MutationOutcome.Rejected("Name required")
         }
         if (updated.daysOfWeek.isEmpty()) {
-            return MutationOutcome.Rejected("Select at least one day of the week.")
+            return MutationOutcome.Rejected("Pick at least 1 day")
         }
         if (!updated.blockAllInternet && !updated.suspendNonEssential && updated.blockedPackages.isEmpty()) {
-            return MutationOutcome.Rejected("Choose whole-internet blocking, suspend others, or at least one app.")
+            return MutationOutcome.Rejected("Pick a lock mode")
         }
 
         val old = policy.schedules.find { it.id == updated.id }
@@ -361,7 +392,7 @@ object DelayClassifier {
             }
 
             updated.expiresAtMs <= clock.epochMs || updated.expiresAtMs > clock.epochMs + MAX_SCHEDULE_EXPIRY_MS -> {
-                return MutationOutcome.Rejected("Schedule expiry must be between 1 and 90 days from now.")
+                return MutationOutcome.Rejected("Expiry 1–90d")
             }
 
             else -> updated.expiresAtMs
@@ -383,7 +414,7 @@ object DelayClassifier {
             )
             return MutationOutcome.AppliedImmediately(
                 policy = cleaned,
-                message = "Schedule '${stamped.name}' updated."
+                message = "Saved"
             )
         }
 
@@ -403,7 +434,7 @@ object DelayClassifier {
     ): MutationOutcome {
         val old = policy.hardening
         if (old == updated) {
-            return MutationOutcome.AppliedImmediately(policy, "Hardening settings unchanged.")
+            return MutationOutcome.AppliedImmediately(policy, "Unchanged")
         }
 
         // Split mixed edits: apply any newly enabled flags immediately, queue only loosenings.
@@ -430,7 +461,7 @@ object DelayClassifier {
             )
             return MutationOutcome.AppliedImmediately(
                 policy = cleaned,
-                message = "Device Owner hardening updated."
+                message = "Saved"
             )
         }
 
@@ -451,7 +482,7 @@ object DelayClassifier {
         val normalized = if (updated.mode == DnsMode.LOCKED_HOST) {
             val trimmed = updated.hostname.trim()
             if (trimmed.isBlank()) {
-                return MutationOutcome.Rejected("Enter a valid Private DNS hostname (e.g. dns.quad9.net).")
+                return MutationOutcome.Rejected("Invalid hostname")
             }
             updated.copy(hostname = trimmed)
         } else {
@@ -460,7 +491,7 @@ object DelayClassifier {
 
         val old = policy.dns
         if (old == normalized) {
-            return MutationOutcome.AppliedImmediately(policy, "Private DNS policy unchanged.")
+            return MutationOutcome.AppliedImmediately(policy, "Unchanged")
         }
 
         if (isDnsTighteningOrEqual(old, normalized) || policy.effectiveDelayMinutes() == 0) {
@@ -471,7 +502,7 @@ object DelayClassifier {
             )
             return MutationOutcome.AppliedImmediately(
                 policy = cleaned,
-                message = "Private DNS policy updated."
+                message = "Saved"
             )
         }
 
@@ -491,7 +522,7 @@ object DelayClassifier {
     ): MutationOutcome {
         val current = policy.allowedPackages
         if (updatedPackages == current) {
-            return MutationOutcome.AppliedImmediately(policy, "Essential internet apps unchanged.")
+            return MutationOutcome.AppliedImmediately(policy, "Unchanged")
         }
 
         val added = updatedPackages - current
@@ -503,11 +534,7 @@ object DelayClassifier {
             )
             return MutationOutcome.AppliedImmediately(
                 policy = cleaned,
-                message = if (added.isEmpty()) {
-                    "Removed ${current.size - updatedPackages.size} essential app(s)."
-                } else {
-                    "Essential internet apps updated (${updatedPackages.size} allowed)."
-                }
+                message = "Saved"
             )
         }
 
@@ -537,7 +564,7 @@ object DelayClassifier {
         val oldMode = policy.suspendMode
         val oldPkgs = policy.suspendedPackages
         if (mode == oldMode && packages == oldPkgs) {
-            return MutationOutcome.AppliedImmediately(policy, "Unchanged.")
+            return MutationOutcome.AppliedImmediately(policy, "Unchanged")
         }
 
         val oldRank = suspendModeRank(oldMode)
@@ -550,7 +577,7 @@ object DelayClassifier {
                 dedupKey = "suspend_policy",
                 clock = clock
             )
-            return MutationOutcome.AppliedImmediately(cleaned, "Suspend updated.")
+            return MutationOutcome.AppliedImmediately(cleaned, "Saved")
         }
 
         // Same mode: package additions tighten immediately, removals queue behind delay.
@@ -562,7 +589,7 @@ object DelayClassifier {
                     dedupKey = "suspend_policy",
                     clock = clock
                 )
-                return MutationOutcome.AppliedImmediately(cleaned, "Suspend updated.")
+                return MutationOutcome.AppliedImmediately(cleaned, "Saved")
             }
             val tightenedNow = oldPkgs + packages
             val basePolicy = if (tightenedNow != oldPkgs) {
@@ -586,7 +613,7 @@ object DelayClassifier {
                 dedupKey = "suspend_policy",
                 clock = clock
             )
-            return MutationOutcome.AppliedImmediately(cleaned, "Suspend updated.")
+            return MutationOutcome.AppliedImmediately(cleaned, "Saved")
         }
 
         return queueChange(
@@ -598,10 +625,14 @@ object DelayClassifier {
         )
     }
 
-    private fun suspendModeRank(mode: SuspendMode): Int = when (mode) {
+    fun suspendModeRank(mode: SuspendMode): Int = when (mode) {
         SuspendMode.CUSTOM -> 0
         SuspendMode.NON_ESSENTIAL -> 1
         SuspendMode.ALL -> 2
+    }
+
+    fun maxSuspendMode(a: SuspendMode, b: SuspendMode): SuspendMode {
+        return if (suspendModeRank(b) > suspendModeRank(a)) b else a
     }
 
     fun requestAllowLanChange(
@@ -610,7 +641,7 @@ object DelayClassifier {
         clock: ClockSnapshot
     ): MutationOutcome {
         if (policy.allowLan == allowLan) {
-            return MutationOutcome.AppliedImmediately(policy, "Local network setting unchanged.")
+            return MutationOutcome.AppliedImmediately(policy, "Unchanged")
         }
         if (!allowLan) {
             val cleaned = cancelByDedupKey(
@@ -620,7 +651,7 @@ object DelayClassifier {
             )
             return MutationOutcome.AppliedImmediately(
                 policy = cleaned,
-                message = "Blocked local network (LAN) during internet locks."
+                message = "Saved"
             )
         }
         if (policy.effectiveDelayMinutes() == 0) {
@@ -631,7 +662,7 @@ object DelayClassifier {
             )
             return MutationOutcome.AppliedImmediately(
                 policy = cleaned,
-                message = "Allowed local network (LAN) during internet locks."
+                message = "Saved"
             )
         }
         return queueChange(
@@ -649,30 +680,26 @@ object DelayClassifier {
     ): MutationOutcome {
         val eval = PolicyEvaluator.evaluate(policy, clock)
         if (eval.killSwitchActive) {
-            return MutationOutcome.Rejected(
-                "Cannot release Device Owner while the Kill Switch is active."
-            )
+            return MutationOutcome.Rejected("Active lock")
         }
         if (eval.activeScheduleIds.isNotEmpty() || eval.activeGroupScheduleIds.isNotEmpty()) {
-            return MutationOutcome.Rejected(
-                "Cannot release Device Owner while a schedule is active."
-            )
+            return MutationOutcome.Rejected("Active schedule")
         }
         val basePolicy = eval.updatedPolicy
         if (basePolicy.releaseDeviceOwnerMaturedAtEpochMs != null) {
             return MutationOutcome.AppliedImmediately(
                 policy = basePolicy,
-                message = "Device Owner release is already unlocked."
+                message = "Release ready"
             )
         }
         if (basePolicy.pendingChanges.any { it.action is PendingAction.ReleaseDeviceOwner }) {
-            return MutationOutcome.Rejected("A Device Owner release request is already pending.")
+            return MutationOutcome.Rejected("Release pending")
         }
 
         if (basePolicy.effectiveDelayMinutes() == 0) {
             return MutationOutcome.AppliedImmediately(
                 policy = basePolicy.copy(releaseDeviceOwnerMaturedAtEpochMs = clock.epochMs),
-                message = "Device Owner release unlocked. Tap Confirm Release to finish."
+                message = "Release ready"
             )
         }
 
@@ -691,7 +718,7 @@ object DelayClassifier {
         clock: ClockSnapshot? = null
     ): MutationOutcome {
         if (policy.pendingChanges.none { it.id == changeId }) {
-            return MutationOutcome.Rejected("Pending change not found.")
+            return MutationOutcome.Rejected("Not found")
         }
         val remaining = policy.pendingChanges.filterNot { it.id == changeId }
         val effectiveClock = clock ?: ClockSnapshot(
@@ -703,14 +730,14 @@ object DelayClassifier {
         val synced = PolicyEvaluator.syncQueueHead(remaining, policy, effectiveClock)
         return MutationOutcome.AppliedImmediately(
             policy = policy.copy(pendingChanges = synced),
-            message = "Pending change cancelled."
+            message = "Cancelled"
         )
     }
 
     fun cancelMaturedDeviceOwnerRelease(policy: NetLockPolicy): MutationOutcome {
         return MutationOutcome.AppliedImmediately(
             policy = policy.copy(releaseDeviceOwnerMaturedAtEpochMs = null),
-            message = "Device Owner release cancelled."
+            message = "Cancelled"
         )
     }
 
@@ -733,6 +760,9 @@ object DelayClassifier {
         if (old.blockAllInternet && !updated.blockAllInternet) return false
         if (old.blockAllInternet && !old.allowEssentialApps && updated.allowEssentialApps) return false
         if (old.suspendNonEssential && !updated.suspendNonEssential) return false
+        if (old.suspendNonEssential && suspendModeRank(updated.suspendScope) < suspendModeRank(old.suspendScope)) {
+            return false
+        }
         if (!updated.blockedPackages.containsAll(old.blockedPackages)) return false
         if (old.expiresAtMs == 0L && updated.expiresAtMs > 0L) return false
         if (old.expiresAtMs > 0L && updated.expiresAtMs > 0L && updated.expiresAtMs < old.expiresAtMs) {

@@ -24,6 +24,7 @@ export const LOCK_LABELS = [
 ];
 
 export const desktopMQ = window.matchMedia("(min-width: 700px)");
+export const wideMQ = window.matchMedia("(min-width: 960px)");
 
 export const state = {
   session: null,
@@ -37,13 +38,16 @@ export const state = {
   delayCustom: "",
   ksMinutes: 60,
   ksCustom: "",
+  ksExtendCustom: "",
   ksMode: "lock",
+  ksScope: "CUSTOM",
   ksAllowEssential: true,
   dnsMode: "SYSTEM_DEFAULT",
   dnsHost: "",
   snackbarTimer: null,
   tickerTimer: null,
   pollTimer: null,
+  eventSource: null,
 };
 
 export const runtime = {
@@ -116,8 +120,10 @@ export function syncDraftsFromGroup() {
       state.ksMode = ks.suspendNonEssential ? "focus" : "lock";
       state.ksAllowEssential = ks.allowEssentialApps !== false;
     }
+    state.ksScope = ks.suspendNonEssential ? (ks.suspendScope || "CUSTOM") : "CUSTOM";
   } else {
     state.ksMode = "lock";
+    state.ksScope = "CUSTOM";
     state.ksAllowEssential = true;
   }
   state.dnsMode = grp.policy.dns?.mode || "SYSTEM_DEFAULT";

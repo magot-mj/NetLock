@@ -53,10 +53,14 @@ func runGroup(c *Client, args []string, asJSON bool, out io.Writer) error {
 			ks := grp.Policy.RemoteKillSwitch
 			mode := strings.ToUpper(rawMode[:1]) + rawMode[1:]
 			remMin := (ks.ExpiresAtMs - nowMs + 59_999) / 60_000
-			fmt.Fprintf(out, "Kill Switch: %s  |  remaining=%dm  |  until=%s  |  internet=%v  |  allowEssential=%v  |  reason=%q\n",
-				mode, remMin, formatMs(ks.ExpiresAtMs), ks.BlockAllInternet, ks.AllowEssentialApps, ks.Reason)
+			scopePart := ""
+			if ks.SuspendNonEssential && ks.SuspendScope != "" {
+				scopePart = fmt.Sprintf("  |  scope=%s", ks.SuspendScope)
+			}
+			fmt.Fprintf(out, "Quick Lock: %s  |  remaining=%dm  |  until=%s  |  internet=%v  |  allowEssential=%v%s  |  reason=%q\n",
+				mode, remMin, formatMs(ks.ExpiresAtMs), ks.BlockAllInternet, ks.AllowEssentialApps, scopePart, ks.Reason)
 		} else {
-			fmt.Fprintln(out, "Kill Switch: off")
+			fmt.Fprintln(out, "Quick Lock: off")
 		}
 		fmt.Fprintf(out, "Schedules: %d  |  Pending: %d\n", len(grp.Policy.Schedules), len(grp.PendingQueue))
 		return nil

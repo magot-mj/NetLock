@@ -68,10 +68,7 @@ object GroupSyncEngine {
             previousSnapshot.policy != nextSnapshot.policy ||
             previousSnapshot.pendingQueue != nextSnapshot.pendingQueue
 
-        val statusText = buildString {
-            append("${response.groupName} • rev ${response.groupRevision}")
-            if (switchedGroup) append(" (group switched)")
-        }
+        val statusText = "${response.groupName} · ${response.groupRevision}"
 
         val withSnapshot = policy.copy(
             groupSnapshot = nextSnapshot,
@@ -140,7 +137,8 @@ object GroupSyncEngine {
                 reason = remoteKs.reason.ifBlank { "Remote Kill Switch" },
                 allowEssentialApps = remoteKs.allowEssentialApps,
                 suspendNonEssential = remoteKs.suspendNonEssential,
-                blockAllInternet = remoteKs.blockAllInternet
+                blockAllInternet = remoteKs.blockAllInternet,
+                suspendScope = remoteKs.suspendScope
             )
             return if (res is MutationOutcome.AppliedImmediately) res.policy else working
         }
@@ -159,6 +157,10 @@ object GroupSyncEngine {
             val res = DelayClassifier.tightenKillSwitchSuspendNonEssential(working)
             if (res is MutationOutcome.AppliedImmediately) working = res.policy
         }
+        if (remoteKs.suspendNonEssential) {
+            val res = DelayClassifier.tightenKillSwitchSuspendScope(working, remoteKs.suspendScope)
+            if (res is MutationOutcome.AppliedImmediately) working = res.policy
+        }
 
         // Only extend if remote deadline meaningfully exceeds current local remaining time.
         if (targetRem > currentRem + EXTEND_JITTER_TOLERANCE_MS) {
@@ -170,7 +172,8 @@ object GroupSyncEngine {
                 reason = remoteKs.reason.ifBlank { latestActive.reason },
                 allowEssentialApps = remoteKs.allowEssentialApps,
                 suspendNonEssential = remoteKs.suspendNonEssential,
-                blockAllInternet = remoteKs.blockAllInternet
+                blockAllInternet = remoteKs.blockAllInternet,
+                suspendScope = remoteKs.suspendScope
             )
             if (res is MutationOutcome.AppliedImmediately) working = res.policy
         }

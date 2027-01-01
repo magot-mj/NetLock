@@ -113,6 +113,133 @@ func runStatus(c *Client, asJSON bool, out io.Writer) error {
 	return nil
 }
 
+func parseCLISuspendScope(raw string) (model.SuspendMode, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "custom":
+		return model.SuspendModeCustom, nil
+	case "non-essential", "non_essential":
+		return model.SuspendModeNonEssential, nil
+	case "all":
+		return model.SuspendModeAll, nil
+	default:
+		return "", usageErrorf("invalid --scope %q (use custom, non-essential, or all)", raw)
+	}
+}
+
+func resolveModeFlags(
+	lockF, focusF, blackoutF, freezeF, noEssF bool,
+	scopeRaw string,
+	isEdit bool,
+	visited map[string]bool,
+	curBlockNet, curAllowEss, curSuspend bool,
+	curScope model.SuspendMode,
+) (blockNet, allowEss, suspend bool, scope model.SuspendMode, err error) {
+	modeCount := 0
+	if lockF {
+		modeCount++
+	}
+	if focusF {
+		modeCount++
+	}
+	if blackoutF {
+		modeCount++
+	}
+	if freezeF {
+		modeCount++
+	}
+	if modeCount > 1 {
+		return false, false, false, "", usageErrorf("choose at most one of --lock, --focus, --blackout, --freeze")
+	}
+
+	parsedScope, err := parseCLISuspendScope(scopeRaw)
+	if err != nil {
+		return false, false, false, "", err
+	}
+
+	if curScope == "" {
+		curScope = model.SuspendModeCustom
+	}
+
+	if !isEdit {
+		switch {
+		case blackoutF:
+			if visited["no-essential"] && !noEssF {
+				return false, false, false, "", usageErrorf("--blackout cannot be combined with --no-essential=false")
+			}
+			return true, false, true, parsedScope, nil
+		case freezeF:
+			if noEssF {
+				return false, false, false, "", usageErrorf("--freeze cannot be combined with --no-essential")
+			}
+			return false, true, true, parsedScope, nil
+		case focusF:
+			return true, !noEssF, true, parsedScope, nil
+		default:
+			if parsedScope != model.SuspendModeCustom {
+				return false, false, false, "", usageErrorf("--scope requires --focus, --blackout, or --freeze")
+			}
+			return true, !noEssF, false, model.SuspendModeCustom, nil
+		}
+	}
+
+	blockNet, allowEss, suspend, scope = curBlockNet, curAllowEss, curSuspend, curScope
+	switch {
+	case blackoutF:
+		if visited["no-essential"] && !noEssF {
+			return false, false, false, "", usageErrorf("--blackout cannot be combined with --no-essential=false")
+		}
+		blockNet, allowEss, suspend = true, false, true
+		if visited["scope"] {
+			scope = parsedScope
+		}
+	case freezeF:
+		if visited["no-essential"] && noEssF {
+			return false, false, false, "", usageErrorf("--freeze cannot be combined with --no-essential")
+		}
+		blockNet, allowEss, suspend = false, true, true
+		if visited["scope"] {
+			scope = parsedScope
+		}
+	case focusF:
+		blockNet, suspend = true, true
+		if visited["no-essential"] {
+			allowEss = !noEssF
+		} else if !curBlockNet {
+			allowEss = true
+		}
+		if visited["scope"] {
+			scope = parsedScope
+		}
+	case lockF:
+		blockNet, suspend, scope = true, false, model.SuspendModeCustom
+		if visited["no-essential"] {
+			allowEss = !noEssF
+		} else if !curBlockNet {
+			allowEss = true
+		}
+		if visited["scope"] && parsedScope != model.SuspendModeCustom {
+			return false, false, false, "", usageErrorf("--scope requires --focus, --blackout, or --freeze")
+		}
+	default:
+		if visited["no-essential"] {
+			if !blockNet && noEssF {
+				return false, false, false, "", usageErrorf("--no-essential cannot be combined with freeze mode")
+			}
+			allowEss = !noEssF
+		}
+		if visited["scope"] {
+			if !suspend && parsedScope != model.SuspendModeCustom {
+				return false, false, false, "", usageErrorf("--scope requires --focus, --blackout, or --freeze")
+			}
+			scope = parsedScope
+		}
+	}
+	if !suspend {
+		scope = model.SuspendModeCustom
+	}
+	return blockNet, allowEss, suspend, scope, nil
+}
+
 func formatLockSummary(ks model.RemoteKillSwitch, nowMs int64) string {
 	mode := policy.KillSwitchMode(ks, nowMs)
 	if mode == "" {
@@ -121,6 +248,9 @@ func formatLockSummary(ks model.RemoteKillSwitch, nowMs int64) string {
 	remMin := (ks.ExpiresAtMs - nowMs + 59_999) / 60_000
 	if mode == "lock" && !ks.AllowEssentialApps {
 		return fmt.Sprintf("  lock=%dm(no-essential)", remMin)
+	}
+	if ks.SuspendNonEssential && ks.SuspendScope != "" && ks.SuspendScope != model.SuspendModeCustom {
+		return fmt.Sprintf("  %s=%dm(%s)", mode, remMin, ks.SuspendScope)
 	}
 	return fmt.Sprintf("  %s=%dm", mode, remMin)
 }
@@ -265,5 +395,6 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "Usage: netlock ctl [--server URL] [--token TOKEN] [--json] <status|group|device|delay|lan|dns|hardening|restricted|suspended|lock|schedule|pending|audit> ...")
 	fmt.Fprintln(w, "  restricted <list|add|remove|replace> [--group default] [pkg...]")
 	fmt.Fprintln(w, "  suspended <list|add|remove|replace> [--group default] [pkg...]")
-	fmt.Fprintln(w, "  lock <minutes> [--group default] [--focus|--freeze] [--no-essential] [--reason \"...\"]")
+	fmt.Fprintln(w, "  lock <minutes> [--group default] [--lock|--focus|--blackout|--freeze] [--scope custom|non-essential|all] [--no-essential] [--reason \"...\"]")
+	fmt.Fprintln(w, "  schedule <list|add|edit|enable|disable|delete> [--lock|--focus|--blackout|--freeze] [--scope custom|non-essential|all] [--no-essential] ...")
 }

@@ -39,6 +39,42 @@ type Outcome struct {
 	Events  []model.AuditEvent
 }
 
+func SuspendModeRank(m model.SuspendMode) int {
+	switch m {
+	case "", model.SuspendModeCustom:
+		return 0
+	case model.SuspendModeNonEssential:
+		return 1
+	case model.SuspendModeAll:
+		return 2
+	default:
+		return -1
+	}
+}
+
+func ParseSuspendScope(raw model.SuspendMode) (model.SuspendMode, error) {
+	switch raw {
+	case "", model.SuspendModeCustom:
+		return model.SuspendModeCustom, nil
+	case model.SuspendModeNonEssential:
+		return model.SuspendModeNonEssential, nil
+	case model.SuspendModeAll:
+		return model.SuspendModeAll, nil
+	default:
+		return "", fmt.Errorf("invalid suspendScope %q (use CUSTOM, NON_ESSENTIAL, or ALL)", raw)
+	}
+}
+
+func MaxSuspendMode(a, b model.SuspendMode) model.SuspendMode {
+	if SuspendModeRank(b) > SuspendModeRank(a) {
+		return b
+	}
+	if a == "" {
+		return model.SuspendModeCustom
+	}
+	return a
+}
+
 func validateSchedule(s model.Schedule) error {
 	if strings.TrimSpace(s.Id) == "" {
 		return errors.New("schedule id cannot be empty")
@@ -56,6 +92,9 @@ func validateSchedule(s model.Schedule) error {
 	}
 	if s.StartMin < 0 || s.StartMin >= minutesPerDay || s.EndMin < 0 || s.EndMin >= minutesPerDay {
 		return errors.New("startMin and endMin must be in 0..1439")
+	}
+	if _, err := ParseSuspendScope(s.SuspendScope); err != nil {
+		return err
 	}
 	if !s.BlockAllInternet && !s.SuspendNonEssential && len(s.BlockedPackages) == 0 {
 		return errors.New("choose blockAllInternet, suspendNonEssential, or at least one blocked package")
@@ -79,6 +118,9 @@ func IsScheduleSuperset(old, updated model.Schedule) bool {
 		return false
 	}
 	if old.SuspendNonEssential && !updated.SuspendNonEssential {
+		return false
+	}
+	if old.SuspendNonEssential && SuspendModeRank(updated.SuspendScope) < SuspendModeRank(old.SuspendScope) {
 		return false
 	}
 	if old.ExpiresAtMs == 0 && updated.ExpiresAtMs > 0 {
@@ -174,11 +216,15 @@ func IsGroupPolicyStricterOrEqual(target, current model.GroupPolicy) bool {
 		if current.RemoteKillSwitch.SuspendNonEssential && !target.RemoteKillSwitch.SuspendNonEssential {
 			return false
 		}
+		if current.RemoteKillSwitch.SuspendNonEssential &&
+			SuspendModeRank(target.RemoteKillSwitch.SuspendScope) < SuspendModeRank(current.RemoteKillSwitch.SuspendScope) {
+			return false
+		}
 	}
 
 	for weekMin := 0; weekMin < minutesPerWeek; weekMin++ {
-		curNet, curAllowEss, curSuspend, curApps := effectiveBlockAtWeekMin(current, weekMin)
-		tgtNet, tgtAllowEss, tgtSuspend, tgtApps := effectiveBlockAtWeekMin(target, weekMin)
+		curNet, curAllowEss, curSuspend, curScope, curApps := effectiveBlockAtWeekMin(current, weekMin)
+		tgtNet, tgtAllowEss, tgtSuspend, tgtScope, tgtApps := effectiveBlockAtWeekMin(target, weekMin)
 
 		if curNet && !tgtNet {
 			return false
@@ -187,6 +233,9 @@ func IsGroupPolicyStricterOrEqual(target, current model.GroupPolicy) bool {
 			return false
 		}
 		if curSuspend && !tgtSuspend {
+			return false
+		}
+		if curSuspend && SuspendModeRank(tgtScope) < SuspendModeRank(curScope) {
 			return false
 		}
 		if !isStringSuperset(tgtApps, curApps) {
@@ -216,8 +265,9 @@ func isActiveAtWeekMin(s model.Schedule, weekMin int) bool {
 	}
 }
 
-func effectiveBlockAtWeekMin(p model.GroupPolicy, weekMin int) (blockNet bool, allowEss bool, suspendOthers bool, apps []string) {
+func effectiveBlockAtWeekMin(p model.GroupPolicy, weekMin int) (blockNet bool, allowEss bool, suspendOthers bool, maxScope model.SuspendMode, apps []string) {
 	allowEss = true
+	maxScope = model.SuspendModeCustom
 	seen := map[string]bool{}
 	for _, s := range p.Schedules {
 		if !isActiveAtWeekMin(s, weekMin) {
@@ -231,6 +281,7 @@ func effectiveBlockAtWeekMin(p model.GroupPolicy, weekMin int) (blockNet bool, a
 		}
 		if s.SuspendNonEssential {
 			suspendOthers = true
+			maxScope = MaxSuspendMode(maxScope, s.SuspendScope)
 		}
 		for _, pkg := range s.BlockedPackages {
 			if !seen[pkg] {
@@ -239,7 +290,7 @@ func effectiveBlockAtWeekMin(p model.GroupPolicy, weekMin int) (blockNet bool, a
 			}
 		}
 	}
-	return blockNet, allowEss, suspendOthers, apps
+	return blockNet, allowEss, suspendOthers, maxScope, apps
 }
 
 func isStringSuperset(superset, subset []string) bool {
@@ -296,6 +347,7 @@ func cancelByDedupKey(group *model.Group, key string, nowMs int64) *model.Pendin
 }
 
 func enqueueOrUpdate(
+	state *model.ServerState,
 	group *model.Group,
 	actor, actionVerb, dedupKey, summary string,
 	action model.PendingAction,
@@ -326,6 +378,8 @@ func enqueueOrUpdate(
 		}
 		targetId := group.PendingQueue[i].Id
 		SyncQueueHead(group, nowMs)
+		group.Revision++
+		state.Revision++
 		itemCopy := group.PendingQueue[0]
 		for j := range group.PendingQueue {
 			if group.PendingQueue[j].Id == targetId {
@@ -365,6 +419,8 @@ func enqueueOrUpdate(
 	}
 	group.PendingQueue = append(group.PendingQueue, item)
 	SyncQueueHead(group, nowMs)
+	group.Revision++
+	state.Revision++
 	stored := group.PendingQueue[len(group.PendingQueue)-1]
 	for j := range group.PendingQueue {
 		if group.PendingQueue[j].Id == item.Id {
@@ -426,6 +482,19 @@ func applyImmediate(
 	return Outcome{Status: "applied", Message: msg, Events: events}
 }
 
+func formatMinutes(mins int) string {
+	if mins <= 0 {
+		return "0m"
+	}
+	if mins%60 == 0 {
+		return fmt.Sprintf("%dh", mins/60)
+	}
+	if mins >= 60 {
+		return fmt.Sprintf("%dh %dm", mins/60, mins%60)
+	}
+	return fmt.Sprintf("%dm", mins)
+}
+
 func RequestDelayChange(state *model.ServerState, group *model.Group, newDelay int, actor string, nowMs int64) (Outcome, error) {
 	if newDelay < model.MinDelayMinutes {
 		return Outcome{}, errors.New("delayMinutes cannot be negative")
@@ -443,9 +512,9 @@ func RequestDelayChange(state *model.ServerState, group *model.Group, newDelay i
 		return applyImmediate(state, group, actor, "delay_set", "delay", msg, nowMs), nil
 	}
 
-	summary := fmt.Sprintf("Delay → %dm", newDelay)
+	summary := fmt.Sprintf("Delay → %s", formatMinutes(newDelay))
 	action := model.PendingAction{Type: model.ActionDecreaseDelay, NewDelayMinutes: &newDelay}
-	return enqueueOrUpdate(group, actor, "delay_set", "delay", summary, action, nowMs), nil
+	return enqueueOrUpdate(state, group, actor, "delay_set", "delay", summary, action, nowMs), nil
 }
 
 func RequestScheduleUpsert(state *model.ServerState, group *model.Group, raw model.Schedule, actor string, nowMs int64) (Outcome, error) {
@@ -453,6 +522,12 @@ func RequestScheduleUpsert(state *model.ServerState, group *model.Group, raw mod
 		return Outcome{}, err
 	}
 	s := raw.Clone()
+	parsedScope, _ := ParseSuspendScope(s.SuspendScope)
+	if !s.SuspendNonEssential {
+		s.SuspendScope = model.SuspendModeCustom
+	} else {
+		s.SuspendScope = parsedScope
+	}
 	s.BlockedPackages = normalizePackages(s.BlockedPackages)
 	s.UpdatedAtMs = nowMs
 
@@ -488,7 +563,7 @@ func RequestScheduleUpsert(state *model.ServerState, group *model.Group, raw mod
 	}
 
 	summary := "Edit " + s.Name
-	return enqueueOrUpdate(group, actor, "schedule_loosen", "schedule:"+s.Id, summary, action, nowMs), nil
+	return enqueueOrUpdate(state, group, actor, "schedule_loosen", "schedule:"+s.Id, summary, action, nowMs), nil
 }
 
 func RequestScheduleDisable(state *model.ServerState, group *model.Group, schedId, actor string, nowMs int64) (Outcome, error) {
@@ -510,7 +585,7 @@ func RequestScheduleDisable(state *model.ServerState, group *model.Group, schedI
 	}
 
 	summary := "Disable " + sched.Name
-	return enqueueOrUpdate(group, actor, "schedule_disable", "schedule:"+schedId, summary, action, nowMs), nil
+	return enqueueOrUpdate(state, group, actor, "schedule_disable", "schedule:"+schedId, summary, action, nowMs), nil
 }
 
 func RequestScheduleDelete(state *model.ServerState, group *model.Group, schedId, actor string, nowMs int64) (Outcome, error) {
@@ -527,7 +602,7 @@ func RequestScheduleDelete(state *model.ServerState, group *model.Group, schedId
 	}
 
 	summary := "Delete " + sched.Name
-	return enqueueOrUpdate(group, actor, "schedule_delete", "schedule:"+schedId, summary, action, nowMs), nil
+	return enqueueOrUpdate(state, group, actor, "schedule_delete", "schedule:"+schedId, summary, action, nowMs), nil
 }
 
 func RequestHardeningChange(state *model.ServerState, group *model.Group, updated model.Hardening, actor string, nowMs int64) Outcome {
@@ -569,7 +644,7 @@ func RequestHardeningChange(state *model.ServerState, group *model.Group, update
 
 	hCopy := updated
 	action := model.PendingAction{Type: model.ActionLoosenHardening, UpdatedHardening: &hCopy}
-	out := enqueueOrUpdate(group, actor, "hardening_set", "hardening", "Locks", action, nowMs)
+	out := enqueueOrUpdate(state, group, actor, "hardening_set", "hardening", "Locks", action, nowMs)
 	out.Events = append(immediateEvents, out.Events...)
 	return out
 }
@@ -612,7 +687,7 @@ func RequestDnsChange(state *model.ServerState, group *model.Group, raw model.Dn
 	dCopy := cfg
 	summary := fmt.Sprintf("DNS → %s", describeDns(cfg))
 	action := model.PendingAction{Type: model.ActionLoosenDns, UpdatedDns: &dCopy}
-	return enqueueOrUpdate(group, actor, "dns_set", "dns", summary, action, nowMs), nil
+	return enqueueOrUpdate(state, group, actor, "dns_set", "dns", summary, action, nowMs), nil
 }
 
 func RequestRestrictedAppsChange(state *model.ServerState, group *model.Group, mode string, rawPkgs []string, actor string, nowMs int64) (Outcome, error) {
@@ -668,9 +743,9 @@ func RequestRestrictedAppsChange(state *model.ServerState, group *model.Group, m
 		})
 	}
 
-	summary := "Restricted"
+	summary := "Restrict"
 	action := model.PendingAction{Type: model.ActionLoosenRestrictedApps, UpdatedPackages: target}
-	out := enqueueOrUpdate(group, actor, "restricted_apps_set", "restricted_apps", summary, action, nowMs)
+	out := enqueueOrUpdate(state, group, actor, "restricted_apps_set", "restricted_apps", summary, action, nowMs)
 	out.Events = append(immediateEvents, out.Events...)
 	return out, nil
 }
@@ -730,7 +805,7 @@ func RequestSuspendedAppsChange(state *model.ServerState, group *model.Group, mo
 
 	summary := "Suspend"
 	action := model.PendingAction{Type: model.ActionLoosenSuspendedApps, UpdatedPackages: target}
-	out := enqueueOrUpdate(group, actor, "suspended_apps_set", "suspended_apps", summary, action, nowMs)
+	out := enqueueOrUpdate(state, group, actor, "suspended_apps_set", "suspended_apps", summary, action, nowMs)
 	out.Events = append(immediateEvents, out.Events...)
 	return out, nil
 }
@@ -745,9 +820,11 @@ func RequestGroupKillSwitch(
 	state *model.ServerState,
 	group *model.Group,
 	durationMin int,
+	extend bool,
 	blockAllInternet bool,
 	allowEssential bool,
 	suspendNonEssential bool,
+	suspendScope model.SuspendMode,
 	reason string,
 	actor string,
 	nowMs int64,
@@ -758,6 +835,16 @@ func RequestGroupKillSwitch(
 	if !blockAllInternet && !suspendNonEssential {
 		return Outcome{}, errors.New("kill switch must block internet or suspend apps")
 	}
+	parsedScope, err := ParseSuspendScope(suspendScope)
+	if err != nil {
+		return Outcome{}, err
+	}
+	if !suspendNonEssential && parsedScope != model.SuspendModeCustom {
+		return Outcome{}, errors.New("suspendScope requires suspendNonEssential")
+	}
+	if !suspendNonEssential {
+		parsedScope = model.SuspendModeCustom
+	}
 	if !blockAllInternet {
 		allowEssential = true
 	}
@@ -765,12 +852,21 @@ func RequestGroupKillSwitch(
 	if trimmedReason == "" {
 		trimmedReason = "Remote Kill Switch"
 	}
+	maxExpires := nowMs + int64(model.MaxKillSwitchMinutes)*60_000
 	targetExpires := nowMs + int64(durationMin)*60_000
 	cur := group.Policy.RemoteKillSwitch
 
 	if cur.ExpiresAtMs > nowMs {
 		nextExpires := cur.ExpiresAtMs
-		if targetExpires > nextExpires {
+		if extend {
+			ext := cur.ExpiresAtMs + int64(durationMin)*60_000
+			if ext > maxExpires {
+				ext = maxExpires
+			}
+			if ext > nextExpires {
+				nextExpires = ext
+			}
+		} else if targetExpires > nextExpires {
 			nextExpires = targetExpires
 		}
 		curBlocksEss := cur.BlockAllInternet && !cur.AllowEssentialApps
@@ -778,21 +874,34 @@ func RequestGroupKillSwitch(
 		nextBlockNet := cur.BlockAllInternet || blockAllInternet
 		nextAllowEss := !(curBlocksEss || reqBlocksEss)
 		nextSuspend := cur.SuspendNonEssential || suspendNonEssential
+		curScope := cur.SuspendScope
+		if curScope == "" || !cur.SuspendNonEssential {
+			curScope = model.SuspendModeCustom
+		}
+		nextScope := curScope
+		if nextSuspend {
+			nextScope = MaxSuspendMode(curScope, parsedScope)
+		}
 		if nextExpires == cur.ExpiresAtMs &&
 			nextBlockNet == cur.BlockAllInternet &&
 			nextAllowEss == cur.AllowEssentialApps &&
-			nextSuspend == cur.SuspendNonEssential {
+			nextSuspend == cur.SuspendNonEssential &&
+			nextScope == curScope {
 			return Outcome{Status: "unchanged", Message: "Kill switch already active with equal or stricter settings"}, nil
 		}
 		cur.ExpiresAtMs = nextExpires
 		cur.BlockAllInternet = nextBlockNet
 		cur.AllowEssentialApps = nextAllowEss
 		cur.SuspendNonEssential = nextSuspend
+		cur.SuspendScope = nextScope
 		if trimmedReason != "" {
 			cur.Reason = trimmedReason
 		}
 		group.Policy.RemoteKillSwitch = cur
 		msg := fmt.Sprintf("Extended kill switch (%dm)", durationMin)
+		if extend {
+			msg = fmt.Sprintf("Extended kill switch (+%dm)", durationMin)
+		}
 		return applyImmediate(state, group, actor, "kill_switch_extend", "", msg, nowMs), nil
 	}
 
@@ -803,6 +912,7 @@ func RequestGroupKillSwitch(
 		BlockAllInternet:    blockAllInternet,
 		AllowEssentialApps:  allowEssential,
 		SuspendNonEssential: suspendNonEssential,
+		SuspendScope:        parsedScope,
 		Reason:              trimmedReason,
 	}
 	msg := fmt.Sprintf("Engaged kill switch (%dm)", durationMin)
@@ -824,7 +934,7 @@ func RequestLanChange(state *model.ServerState, group *model.Group, allowLan boo
 
 	val := true
 	action := model.PendingAction{Type: model.ActionLoosenLan, AllowLan: &val}
-	return enqueueOrUpdate(group, actor, "lan_set", "lan", "LAN → On", action, nowMs)
+	return enqueueOrUpdate(state, group, actor, "lan_set", "lan", "LAN → On", action, nowMs)
 }
 
 func RequestDeviceGroupMove(state *model.ServerState, dev *model.Device, targetGroupId, actor string, nowMs int64) (Outcome, error) {
@@ -894,7 +1004,7 @@ func RequestDeviceGroupMove(state *model.ServerState, dev *model.Device, targetG
 	}
 
 	summary := fmt.Sprintf("Move %s → %s", dev.Name, targetGroupId)
-	return enqueueOrUpdate(current, actor, "device_assign", dedupKey, summary, action, nowMs), nil
+	return enqueueOrUpdate(state, current, actor, "device_assign", dedupKey, summary, action, nowMs), nil
 }
 
 func cloneList(src []string) []string {

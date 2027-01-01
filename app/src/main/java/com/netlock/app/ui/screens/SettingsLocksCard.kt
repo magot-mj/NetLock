@@ -50,6 +50,7 @@ internal fun SettingsLocksSection(
     uiState: NetLockUiState,
     hardening: Hardening,
     groupName: String,
+    groupSynced: Boolean,
     groupHardening: Hardening?,
     groupAllowLan: Boolean,
     savedDns: DnsConfig,
@@ -86,11 +87,12 @@ internal fun SettingsLocksSection(
             )
         }
 
+        val lanBlockedByGroup = groupSynced && !groupAllowLan
         LockToggleRow(
             title = "Allow LAN",
-            checked = if (groupAllowLan) true else uiState.policy.allowLan,
-            enabled = !groupAllowLan,
-            groupLabel = if (groupAllowLan) groupName else null,
+            checked = if (lanBlockedByGroup) false else uiState.policy.allowLan,
+            enabled = !lanBlockedByGroup,
+            groupLabel = if (lanBlockedByGroup) groupName else null,
             onCheckedChange = onUpdateAllowLan
         )
 

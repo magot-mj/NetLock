@@ -213,6 +213,7 @@ fun PresetRowWithCustom(
     maxDigits: Int,
     formatPreset: (Int) -> String,
     modifier: Modifier = Modifier,
+    placeholder: String = unitSuffix,
     customValid: Boolean = true,
     height: Dp = 34.dp
 ) {
@@ -337,7 +338,7 @@ fun PresetRowWithCustom(
                     ) {
                         if (customText.isEmpty()) {
                             Text(
-                                text = unitSuffix,
+                                text = placeholder,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = suffixColor,
                                 maxLines = 1,

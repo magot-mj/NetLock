@@ -200,6 +200,9 @@ func normalizeState(st *model.ServerState, defaultTimezone string) {
 			!g.Policy.RemoteKillSwitch.SuspendNonEssential {
 			g.Policy.RemoteKillSwitch.BlockAllInternet = true
 		}
+		if g.Policy.RemoteKillSwitch.SuspendScope == "" || !g.Policy.RemoteKillSwitch.SuspendNonEssential {
+			g.Policy.RemoteKillSwitch.SuspendScope = model.SuspendModeCustom
+		}
 		for id, sched := range g.Policy.Schedules {
 			if sched.DaysOfWeek == nil {
 				sched.DaysOfWeek = []int{}
@@ -207,7 +210,17 @@ func normalizeState(st *model.ServerState, defaultTimezone string) {
 			if sched.BlockedPackages == nil {
 				sched.BlockedPackages = []string{}
 			}
+			if sched.SuspendScope == "" || !sched.SuspendNonEssential {
+				sched.SuspendScope = model.SuspendModeCustom
+			}
 			g.Policy.Schedules[id] = sched
+		}
+		for i := range g.PendingQueue {
+			if g.PendingQueue[i].Action.UpdatedSchedule != nil &&
+				(g.PendingQueue[i].Action.UpdatedSchedule.SuspendScope == "" ||
+					!g.PendingQueue[i].Action.UpdatedSchedule.SuspendNonEssential) {
+				g.PendingQueue[i].Action.UpdatedSchedule.SuspendScope = model.SuspendModeCustom
+			}
 		}
 	}
 }

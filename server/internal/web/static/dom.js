@@ -82,6 +82,62 @@ export function formatMinHHMM(min) {
   return `${h}:${m}`;
 }
 
+export function formatWindow(startMin, endMin) {
+  return startMin === endMin ? "24h" : `${formatMinHHMM(startMin)} – ${formatMinHHMM(endMin)}`;
+}
+
+export function buildCustomNumericBox({
+  value = "",
+  placeholder = "min",
+  suffix = "m",
+  maxDigits = 5,
+  isValid = () => true,
+  onChange = () => {},
+}) {
+  const initialDigits = String(value ?? "").replace(/\D/g, "").slice(0, maxDigits);
+  const input = el("input", {
+    type: "text",
+    inputmode: "numeric",
+    maxlength: String(maxDigits),
+    class: "custom-input",
+    placeholder,
+    value: initialDigits,
+    style: initialDigits ? `width:${Math.max(1, initialDigits.length)}ch` : "width:100%",
+  });
+  const suffixSpan = el("span", {
+    class: `custom-suffix${initialDigits ? "" : " hidden"}`,
+    text: suffix,
+  });
+  const box = el("div", {
+    class: `custom-box${initialDigits ? (isValid(Number(initialDigits), initialDigits) ? " active" : " invalid") : ""}`,
+    onclick: () => input.focus(),
+  }, [input, suffixSpan]);
+
+  const syncVisuals = (raw) => {
+    const digits = String(raw ?? "").replace(/\D/g, "").slice(0, maxDigits);
+    const hasVal = digits !== "";
+    input.value = digits;
+    input.style.width = hasVal ? `${Math.max(1, digits.length)}ch` : "100%";
+    suffixSpan.classList.toggle("hidden", !hasVal);
+    const valid = !hasVal || isValid(Number(digits), digits);
+    box.className = `custom-box${hasVal ? (valid ? " active" : " invalid") : ""}`;
+    return { digits, valid };
+  };
+
+  input.addEventListener("input", () => {
+    const { digits, valid } = syncVisuals(input.value);
+    onChange(digits, valid);
+  });
+
+  return {
+    box,
+    input,
+    setValue(nextVal) {
+      return syncVisuals(nextVal);
+    },
+  };
+}
+
 export function parseHHMM(raw) {
   const m = /^(\d{1,2}):(\d{2})$/.exec((raw || "").trim());
   if (!m) return null;
@@ -194,6 +250,10 @@ export function formatScheduleSummary(s) {
     parts.push("Lock");
   } else if (s.suspendNonEssential) {
     parts.push("Freeze");
+  }
+  if (s.suspendNonEssential) {
+    if (s.suspendScope === "ALL") parts.push("All");
+    else if (s.suspendScope === "NON_ESSENTIAL") parts.push("Non-essential");
   }
   const n = (s.blockedPackages || []).length;
   if (n > 0) parts.push(n === 1 ? "1 app" : `${n} apps`);
