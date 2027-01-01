@@ -33,7 +33,7 @@ On every evaluation, the phone computes `effective(group, local)`:
 - `suspendedPackages`: lock-time extra apps added to active `Suspend`/`Focus` windows (group schedules with `Suspend` honor each device's local `SuspendMode`)
 - `hardening`: bitwise OR per flag
 - `dns`: stricter mode (`OFF < SYSTEM_DEFAULT < LOCKED_HOST`)
-- `allowLan`: `local || group` (local `false → true` still waits out `effectiveDelayMinutes`)
+- `allowLan`: strictest-wins (`local && group` when synced; `local` when unsynced; forced off and disabled on phone when group disallows LAN)
 - `allowedPackages`: device-local `Essential` list minus server `restrictedPackages` during `Internet` locks (`allowEssentialApps` is internet-only; `NON_ESSENTIAL` suspension always exempts local `Essential` apps)
 
 Group changes use a **single 1× delay** on the Fedora server (phones track `(groupId, groupRevision)` and apply matured snapshots directly on pull without creating duplicate local pending items).

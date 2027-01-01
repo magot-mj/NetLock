@@ -1,7 +1,7 @@
 # NetLock Server Design (`netlock-server`)
 
-**Date:** 2026-12-29  
-**Status:** Implemented & Verified (`v2.2.0` — synchronized with Android `v2.2.0` / `versionCode = 3`)  
+**Date:** 2026-12-31  
+**Status:** Finalized & Closed (`v2.2.0` — synchronized with Android `v2.2.0` / `versionCode = 3`)  
 **Language & Stack:** Go (standard library only — zero third-party dependencies) + embedded vanilla HTML/CSS/ES-module Web Dashboard  
 **Binary:** Single compiled binary `netlock` (`netlock serve` + `netlock ctl`)  
 **Code Location:** `netlock/server/` (legacy Python `sync-server/` removed)  
