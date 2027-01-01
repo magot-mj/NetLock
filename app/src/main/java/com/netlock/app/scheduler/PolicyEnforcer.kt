@@ -97,7 +97,7 @@ object PolicyEnforcer {
             }
 
             scheduleNextAlarm(appContext, eval.nextTransitionEpochMs)
-            LiveSyncController.onBlockInternetChanged(appContext, eval.blockAllInternet)
+            LiveSyncController.onPolicyEvaluated(appContext, eval)
             return eval.copy(
                 updatedPolicy = nextPolicy,
                 policyChanged = eval.policyChanged || suspendedChanged

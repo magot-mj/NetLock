@@ -440,6 +440,23 @@ object PolicyEvaluator {
             else -> EffectiveMode.UNLOCKED
         }
 
+        val freezeEndsAtEpochMs = if (effectiveMode != EffectiveMode.FREEZE) {
+            null
+        } else {
+            val activeFreezeWindows = buildList<Long?> {
+                if (killSwitchActive && working.killSwitch?.suspendNonEssential == true) {
+                    add(clock.epochMs + killSwitchRemainingMs)
+                }
+                activeLocalSchedules
+                    .filter { it.suspendNonEssential || it.blockedPackages.isNotEmpty() }
+                    .forEach { add(activeWindowEnd(it, localZdt, clock.epochMs).endEpochMs) }
+                activeGroupSchedules
+                    .filter { it.suspendNonEssential || it.blockedPackages.isNotEmpty() }
+                    .forEach { add(activeWindowEnd(it, groupZdt, clock.epochMs).endEpochMs) }
+            }
+            if (activeFreezeWindows.any { it == null }) null else activeFreezeWindows.filterNotNull().maxOrNull()
+        }
+
         return EvaluationResult(
             updatedPolicy = working,
             policyChanged = working != policy,
@@ -460,6 +477,7 @@ object PolicyEvaluator {
             effectiveDns = effectiveDns,
             effectiveDelayMinutes = effectiveDelayMinutes,
             internetBlockEndsAtEpochMs = internetBlockEndsAtEpochMs,
+            freezeEndsAtEpochMs = freezeEndsAtEpochMs,
             nextTransitionEpochMs = nextTransitionEpochMs
         )
     }

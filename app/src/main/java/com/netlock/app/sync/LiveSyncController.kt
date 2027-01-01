@@ -9,6 +9,7 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import com.netlock.app.data.PolicyRepository
 import com.netlock.app.domain.PolicyEvaluator
+import com.netlock.app.model.EvaluationResult
 import com.netlock.app.scheduler.PolicyEnforcer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -109,10 +110,15 @@ object LiveSyncController {
         updateServiceState(ctx)
     }
 
-    fun onBlockInternetChanged(context: Context, blocked: Boolean) {
-        if (internetBlocked == blocked) return
-        internetBlocked = blocked
-        updateServiceState(context.applicationContext)
+    fun onPolicyEvaluated(context: Context, eval: EvaluationResult) {
+        val appCtx = context.applicationContext
+        if (internetBlocked != eval.blockAllInternet) {
+            internetBlocked = eval.blockAllInternet
+            updateServiceState(appCtx)
+        }
+        if (!eval.blockAllInternet && serviceRunning) {
+            LiveSyncService.refreshNotificationIfRunning(appCtx, eval)
+        }
     }
 
     internal fun computeShouldStream(

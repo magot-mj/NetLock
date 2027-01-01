@@ -305,15 +305,18 @@ export function buildKillSwitchCard(grp) {
       class: "btn full btn-primary",
       disabled: !targetValid,
       text: idleActionLabel,
-      onclick: () =>
-        sendKillSwitch({
-          durationMinutes: targetMins,
+      onclick: () => {
+        const mins = state.ksCustom === "" ? state.ksMinutes : Number(state.ksCustom);
+        if (!Number.isInteger(mins) || mins < 1 || mins > MAX_KILL_SWITCH_MINUTES) return;
+        return sendKillSwitch({
+          durationMinutes: mins,
           extend: false,
           blockAllInternet: effectiveBlockNet,
           allowEssentialApps: effectiveAllowEss,
           suspendNonEssential: effectiveSuspend,
           suspendScope: effectiveScope,
-        }),
+        });
+      },
     });
 
     const { box: customBox } = buildCustomNumericBox({

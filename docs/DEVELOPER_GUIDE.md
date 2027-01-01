@@ -11,7 +11,7 @@ Technical reference for building, testing, debugging, and extending **NetLock** 
 - **JVM / Kotlin / AGP / Gradle**: JVM bytecode target 17 (host OpenJDK 25), Kotlin `2.2.10`, Android Gradle Plugin `9.5.3`, Gradle `9.6.0`
 - **UI**: Jetpack Compose (BOM `2024.11.00`), Material 3, `material-icons-extended`
 - **Background & Serialization**: `androidx.work:work-runtime-ktx` (`2.10.0`), `kotlinx-serialization-json` (`1.7.3`), `kotlinx-coroutines-android` (`1.9.0`)
-- **Testing**: JUnit `4.13.2` (`49` JVM tests across `6` suites) + Go `go test -race` (`7` test packages in `server/`) + shared JSON conformance vectors (`spec/conformance/*.json`)
+- **Testing**: JUnit `4.13.2` (`70` JVM tests across `7` suites) + Go `go test -race` (`7` test packages in `server/`) + shared JSON conformance vectors (`spec/conformance/*.json`)
 - **Sync Server**: Zero-dependency Go `v2.2.0` Server-Authoritative Group Master (`server/`, stdlib only).
 - **Schema Codegen**: Zero-dependency Go generator (`server/cmd/schemagen/`, stdlib `encoding/json` + `go/format`) generating 1:1 Go & Kotlin wire types/constants from `spec/schema.json`.
 
@@ -55,7 +55,7 @@ netlock/
 │   │   ├── SseEventParser.kt               # Pure JVM SSE frame parser + exponential backoff (2s..30s)
 │   │   ├── TailscaleSyncClient.kt          # HttpURLConnection REST + SSE client (/health, /v2/device/policy, /heartbeat, /events)
 │   │   ├── LiveSyncController.kt           # Dynamic ACTION_SCREEN_ON/OFF lifecycle + 25s grace timer + Blackhole VPN pause
-│   │   ├── LiveSyncService.kt              # Quiet specialUse FGS holding screen-on SSE stream
+│   │   ├── LiveSyncService.kt              # Quiet specialUse FGS holding screen-on SSE stream (dynamic Live sync ↔ Freeze countdown)
 │   │   ├── SyncManager.kt                  # Single-lock heartbeat-first sync coordinator + identity init
 │   │   └── SyncWorker.kt                   # 15-minute connected-network WorkManager fallback sync
 │   └── ui/
@@ -72,12 +72,13 @@ netlock/
 │           ├── SettingsAppsCard.kt
 │           └── SettingsLocksCard.kt
 ├── app/src/test/java/com/netlock/app/
-│   ├── data/PolicyRepositoryTest.kt        # 6 tests (atomic write, .bak recovery)
+│   ├── data/PolicyRepositoryTest.kt        # 5 tests (atomic write, .bak recovery)
 │   ├── domain/ConformanceTest.kt           # 4 tests (shared spec/conformance/*.json runner)
-│   ├── domain/DelayClassifierTest.kt       # 17 tests (FIFO, lock-in, expiry, allowLan, caps, mixed hardening)
-│   ├── domain/GroupSyncEngineTest.kt       # 3 tests ((groupId, groupRevision), 1x delay, Go JSON parity)
-│   ├── domain/PolicyEvaluatorTest.kt       # 15 tests (RTC clamp, FIFO maturation, group TZ, merge rules)
-│   └── dpc/DpcIdempotencyTest.kt           # 4 tests (Always-On VPN lockdown & allowLan idempotency)
+│   ├── domain/DelayClassifierTest.kt       # 20 tests (FIFO, lock-in, expiry, allowLan, caps, mixed hardening)
+│   ├── domain/GroupSyncEngineTest.kt       # 8 tests ((groupId, groupRevision), 1x delay, Go JSON parity)
+│   ├── domain/PolicyEvaluatorTest.kt       # 24 tests (RTC clamp, FIFO maturation, group TZ, merge rules, Freeze end)
+│   ├── dpc/DpcIdempotencyTest.kt           # 4 tests (Always-On VPN lockdown & allowLan idempotency)
+│   └── sync/SseEventParserTest.kt          # 5 tests (SSE parsing, backoff, stream gate, countdown, notification state)
 └── server/                                 # Go v2.2.0 Server-Authoritative Group Master (stdlib only)
     ├── cmd/netlock/                        # `netlock serve` | `netlock ctl` | `netlock version`
     ├── cmd/schemagen/                      # Zero-dep schema generator + tests
@@ -128,6 +129,7 @@ All mutations use atomic `PolicyRepository.update { ... }` and converge on `Poli
   - `dns`: stricter mode (`OFF < SYSTEM_DEFAULT < LOCKED_HOST`; tie-break `LOCKED_HOST` → group if non-blank)
   - `allowLan`: strictest-wins (`local && group` when synced; `local` when unsynced). `SettingsLocksCard` forces the switch OFF and disabled when synced with `group.allowLan == false`.
   - `internetBlockEndsAtEpochMs`: maximum end timestamp across active internet-blocking sources (Kill Switch + active local/group schedules with `blockAllInternet == true`); returns `null` if any active internet-blocking schedule is unbounded `24/7`. Never falls back to `nextTransitionEpochMs`.
+  - `freezeEndsAtEpochMs`: when `effectiveMode == EffectiveMode.FREEZE`, maximum end timestamp across active suspend-causing sources (Kill Switch with `suspendNonEssential == true`, plus active local/group schedules with `suspendNonEssential || blockedPackages.isNotEmpty()`); returns `null` for non-`FREEZE` modes or when any active Freeze schedule is unbounded `24/7`.
   - `effectiveMode`: `EffectiveMode { UNLOCKED, FREEZE, LOCK, FOCUS, BLACKOUT }` computed once in `PolicyEvaluator` (matching Hub/Web nouns and precedence).
   - `effectiveSuspendMode`: monotonic max of `local.suspendMode`, active Kill Switch `suspendScope`, and active schedules' `suspendScope` (shown read-only on Android when overriding local mode — zero Android picker).
   - `allowedPackages`: device-local `Essential` list minus server `restrictedPackages` during `Internet` locks (`allowEssentialApps` is internet-only and never strips `NON_ESSENTIAL` suspension exemption)
@@ -149,7 +151,7 @@ All mutations use atomic `PolicyRepository.update { ... }` and converge on `Poli
 
 ### E. Hybrid Screen-On SSE & Pull-Only `/v2/device/*` Sync (`LiveSyncService`, `GroupSyncEngine`, `TailscaleSyncClient`, `SyncManager`)
 - **Endpoints**: `GET /health`, `POST /v2/device/heartbeat`, `GET /v2/device/policy?deviceId=...&deviceName=...&appVersion=...`, `GET /v2/device/events?deviceId=...` (SSE).
-- **Hybrid Lifecycle**: While the screen is interactive (`ACTION_SCREEN_ON` / `PowerManager.isInteractive`) or within the `25s` screen-off grace window (`computeShouldStream`), sync is enabled, and `eval.blockAllInternet == false`, `LiveSyncController` keeps `LiveSyncService` (`FOREGROUND_SERVICE_TYPE_SPECIAL_USE`, silent `IMPORTANCE_MIN` channel) running, triggers an immediate catch-up `SyncManager.syncNow()`, and holds `/v2/device/events` open (`90s` read timeout, `2s → 5s → 15s → 30s` backoff). Changing `syncConfig.serverUrl` while enabled aborts the active stream so it reconnects to the new URL. After the `25s` grace timer expires, it closes SSE and falls back to the 15-minute `SyncWorker`.
+- **Hybrid Lifecycle**: While the screen is interactive (`ACTION_SCREEN_ON` / `PowerManager.isInteractive`) or within the `25s` screen-off grace window (`computeShouldStream`), sync is enabled, and `eval.blockAllInternet == false`, `LiveSyncController` keeps `LiveSyncService` (`FOREGROUND_SERVICE_TYPE_SPECIAL_USE`, notification `4042`) running, triggers an immediate catch-up `SyncManager.syncNow()`, and holds `/v2/device/events` open (`90s` read timeout, `2s → 5s → 15s → 30s` backoff). When idle, notification `4042` posts `"Live sync"` on the silent `IMPORTANCE_MIN` channel (`netlock_live_sync`). While `eval.effectiveMode == EffectiveMode.FREEZE`, `LiveSyncService.refreshNotificationIfRunning()` switches notification `4042` in place to `"Freeze"` + scope (`All`, `Non-essential`, or `<n> app(s)`) + chronometer countdown (when `freezeEndsAtEpochMs != null`) silently on `BlackholeVpnService`'s `IMPORTANCE_LOW` channel so Samsung One UI renders the collapsed timer, then reverts to `"Live sync"` when Freeze ends. Changing `syncConfig.serverUrl` while enabled aborts the active stream so it reconnects to the new URL. After the `25s` grace timer expires, it closes SSE and falls back to the 15-minute `SyncWorker`.
 - **Heartbeat-First Optimization**: When a `groupSnapshot` already exists, `SyncManager` posts a heartbeat first (carrying `installedApps` from `ProtectedPackages.getInstalledAppInfos`) and only pulls `/v2/device/policy` when `GroupSyncEngine.needsPolicyPull()` returns `true` (`groupId` changed, `groupRevision` changed, or `pendingQueue` is non-empty). Tracking the `(groupId, groupRevision)` pair prevents rollback bugs when switching from a high-revision group to a fresh lower-revision group.
 - **Monotonic Remote Kill Switch & `suspendScope` Merge**: `GroupSyncEngine.applyPulledPolicy(policy, response, clock)` merges active `policy.remoteKillSwitch` using `expiresAtMs - response.serverTimeMs` and monotonically upgrades `suspendScope` (`CUSTOM < NON_ESSENTIAL < ALL`) without shortening an existing local lock or mutating local `suspendMode` / `suspendedPackages`.
 - **Single 1× Delay**: Pulled group snapshots replace `groupSnapshot` directly without creating duplicate local pending items.
@@ -173,7 +175,7 @@ Use the unified root bash script [dev.sh](../dev.sh):
 
 - Release APK (`testOnly="false"`, `15m` default / `15m` min delay, R8 minified, signed via gitignored `keystore.properties`): `app/build/outputs/apk/release/app-release.apk`.
 - Debug APK (`testOnly="true"`, `1m` default/min delay — **do not install on real phones**): `app/build/outputs/apk/debug/app-debug.apk`.
-- Android JVM suites (`49` tests): `PolicyRepositoryTest` (6), `ConformanceTest` (4), `DelayClassifierTest` (17), `GroupSyncEngineTest` (3), `PolicyEvaluatorTest` (15), `DpcIdempotencyTest` (4).
+- Android JVM suites (`70` tests): `PolicyRepositoryTest` (5), `ConformanceTest` (4), `DelayClassifierTest` (20), `GroupSyncEngineTest` (8), `PolicyEvaluatorTest` (24), `DpcIdempotencyTest` (4), `SseEventParserTest` (5).
 - Go test packages (`7` packages with tests, run with `-race`): `cmd/netlock`, `cmd/schemagen`, `internal/api`, `internal/auth`, `internal/cli`, `internal/policy` (includes `conformance_test.go`), `internal/store`.
 
 ### Useful ADB Diagnostics

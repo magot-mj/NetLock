@@ -1057,4 +1057,118 @@ class PolicyEvaluatorTest {
             ).effectiveMode
         )
     }
+
+    @Test
+    fun `freezeEndsAtEpochMs tracks active Freeze windows only and returns null when non-Freeze or 24x7`() {
+        val t0 = zdt(2026, 12, 15, 12, 0).toInstant().toEpochMilli() // Tuesday 12:00 UTC
+        val clock = ClockSnapshot(t0, 10_000L, 1, utc)
+
+        // UNLOCKED -> null
+        assertNull(PolicyEvaluator.evaluate(NetLockPolicy(), clock).freezeEndsAtEpochMs)
+
+        val ks30m = KillSwitchState(
+            startedAtEpochMs = t0,
+            endsAtEpochMs = t0 + 30 * 60_000L,
+            durationMs = 30 * 60_000L,
+            startedAtElapsedMs = 10_000L,
+            bootCount = 1
+        )
+
+        // LOCK, FOCUS, and BLACKOUT block internet -> freezeEndsAtEpochMs stays null.
+        assertNull(
+            PolicyEvaluator.evaluate(
+                NetLockPolicy(
+                    suspendMode = SuspendMode.NON_ESSENTIAL,
+                    killSwitch = ks30m.copy(blockAllInternet = true, allowEssentialApps = true, suspendNonEssential = false)
+                ),
+                clock
+            ).freezeEndsAtEpochMs
+        )
+        assertNull(
+            PolicyEvaluator.evaluate(
+                NetLockPolicy(
+                    suspendMode = SuspendMode.NON_ESSENTIAL,
+                    killSwitch = ks30m.copy(blockAllInternet = true, allowEssentialApps = true, suspendNonEssential = true)
+                ),
+                clock
+            ).freezeEndsAtEpochMs
+        )
+        assertNull(
+            PolicyEvaluator.evaluate(
+                NetLockPolicy(
+                    suspendMode = SuspendMode.NON_ESSENTIAL,
+                    killSwitch = ks30m.copy(blockAllInternet = true, allowEssentialApps = false, suspendNonEssential = true)
+                ),
+                clock
+            ).freezeEndsAtEpochMs
+        )
+
+        // 30m FREEZE Kill Switch -> t0 + 30m.
+        val freezeKs = ks30m.copy(blockAllInternet = false, suspendNonEssential = true)
+        assertEquals(
+            t0 + 30 * 60_000L,
+            PolicyEvaluator.evaluate(
+                NetLockPolicy(suspendMode = SuspendMode.NON_ESSENTIAL, killSwitch = freezeKs),
+                clock
+            ).freezeEndsAtEpochMs
+        )
+
+        // 2h FREEZE schedule + 30m FREEZE Kill Switch + 5m pending queue -> max active freeze window (t0 + 120m).
+        val sched2h = Schedule(
+            id = "f2h",
+            name = "Freeze 2h",
+            enabled = true,
+            daysOfWeek = setOf(2),
+            startMin = 12 * 60,
+            endMin = 14 * 60,
+            blockAllInternet = false,
+            suspendNonEssential = true
+        )
+        val pending5m = PendingChange(
+            id = "p5m",
+            summary = "Delay -> 15m",
+            createdAtMs = t0,
+            status = PendingStatus.ACTIVE,
+            startedAtMs = t0,
+            effectiveAtMs = t0 + 5 * 60_000L,
+            durationMs = 5 * 60_000L,
+            createdAtElapsedMs = 10_000L,
+            bootCount = 1,
+            action = PendingAction.DecreaseDelay(15)
+        )
+        assertEquals(
+            t0 + 120 * 60_000L,
+            PolicyEvaluator.evaluate(
+                NetLockPolicy(
+                    suspendMode = SuspendMode.NON_ESSENTIAL,
+                    schedules = listOf(sched2h),
+                    killSwitch = freezeKs,
+                    pendingChanges = listOf(pending5m)
+                ),
+                clock
+            ).freezeEndsAtEpochMs
+        )
+
+        // 24/7 FREEZE schedule overrides finite Kill Switch -> null.
+        val sched24x7 = Schedule(
+            id = "f247",
+            name = "Always Freeze",
+            enabled = true,
+            daysOfWeek = setOf(1, 2, 3, 4, 5, 6, 7),
+            startMin = 0,
+            endMin = 0,
+            blockAllInternet = false,
+            suspendNonEssential = true
+        )
+        assertNull(
+            PolicyEvaluator.evaluate(
+                NetLockPolicy(
+                    suspendMode = SuspendMode.NON_ESSENTIAL,
+                    schedules = listOf(sched24x7),
+                    killSwitch = freezeKs
+                ),
+                clock
+            ).freezeEndsAtEpochMs
+        )
+    }
 }

@@ -149,5 +149,6 @@ data class EvaluationResult(
     val effectiveDns: DnsConfig = updatedPolicy.dns,
     val effectiveDelayMinutes: Int = updatedPolicy.effectiveDelayMinutes(),
     val internetBlockEndsAtEpochMs: Long?,
+    val freezeEndsAtEpochMs: Long? = null,
     val nextTransitionEpochMs: Long?
 )

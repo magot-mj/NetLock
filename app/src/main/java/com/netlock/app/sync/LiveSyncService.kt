@@ -1,5 +1,6 @@
 package com.netlock.app.sync
 
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -13,6 +14,11 @@ import androidx.core.app.NotificationCompat
 import com.netlock.app.MainActivity
 import com.netlock.app.R
 import com.netlock.app.data.PolicyRepository
+import com.netlock.app.domain.PolicyEvaluator
+import com.netlock.app.model.EffectiveMode
+import com.netlock.app.model.EvaluationResult
+import com.netlock.app.scheduler.PolicyEnforcer
+import com.netlock.app.vpn.BlackholeVpnService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -121,33 +127,22 @@ class LiveSyncService : Service() {
     }
 
     private fun enterForeground() {
-        ensureNotificationChannel(applicationContext)
-        val openIntent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        val eval = PolicyEvaluator.evaluate(
+            PolicyRepository.getInstance(applicationContext).getCurrent(),
+            PolicyEnforcer.createClockSnapshot(applicationContext)
+        )
+        val state = computeNotificationState(eval)
+        val notification = buildNotification(applicationContext, state)
+
+        synchronized(notificationLock) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            )
+            foregroundActive = true
+            lastNotificationState = state
         }
-        val contentPendingIntent = PendingIntent.getActivity(
-            this,
-            1,
-            openIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_stat_netlock)
-            .setContentTitle("Live sync")
-            .setShowWhen(false)
-            .setOngoing(true)
-            .setSilent(true)
-            .setOnlyAlertOnce(true)
-            .setPriority(NotificationCompat.PRIORITY_MIN)
-            .setContentIntent(contentPendingIntent)
-            .build()
-
-        startForeground(
-            NOTIFICATION_ID,
-            notification,
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-        )
     }
 
     private fun teardown() {
@@ -156,8 +151,18 @@ class LiveSyncService : Service() {
         streamJob = null
         syncJob?.cancel()
         syncJob = null
-        stopForeground(STOP_FOREGROUND_REMOVE)
+        synchronized(notificationLock) {
+            foregroundActive = false
+            lastNotificationState = null
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        }
     }
+
+    internal data class NotificationState(
+        val isFreeze: Boolean,
+        val contentText: String?,
+        val endsAtEpochMs: Long?
+    )
 
     companion object {
         private const val TAG = "LiveSyncService"
@@ -166,6 +171,10 @@ class LiveSyncService : Service() {
         const val ACTION_START = "com.netlock.app.sync.LIVE_START"
         const val ACTION_STOP = "com.netlock.app.sync.LIVE_STOP"
 
+        private val notificationLock = Any()
+        private var foregroundActive: Boolean = false
+        private var lastNotificationState: NotificationState? = null
+
         @Volatile
         private var activeHandle: TailscaleSyncClient.SseConnectionHandle? = null
 
@@ -173,6 +182,89 @@ class LiveSyncService : Service() {
             val h = activeHandle
             activeHandle = null
             h?.close()
+        }
+
+        internal fun computeNotificationState(eval: EvaluationResult): NotificationState {
+            if (eval.effectiveMode != EffectiveMode.FREEZE) {
+                return NotificationState(isFreeze = false, contentText = null, endsAtEpochMs = null)
+            }
+            val text = when {
+                eval.suspendAllUserApps -> "All"
+                eval.suspendNonEssential -> "Non-essential"
+                eval.desiredSuspendedPackages.size == 1 -> "1 app"
+                eval.desiredSuspendedPackages.size > 1 -> "${eval.desiredSuspendedPackages.size} apps"
+                else -> null
+            }
+            return NotificationState(
+                isFreeze = true,
+                contentText = text,
+                endsAtEpochMs = eval.freezeEndsAtEpochMs
+            )
+        }
+
+        private fun buildNotification(context: Context, state: NotificationState): Notification {
+            ensureNotificationChannel(context)
+            // One UI collapses IMPORTANCE_MIN into a single-line view that hides chronometer countdowns.
+            // Switch silently to BlackholeVpnService's IMPORTANCE_LOW channel during Freeze so the countdown shows.
+            val channelId = if (state.isFreeze) {
+                BlackholeVpnService.ensureNotificationChannel(context)
+                BlackholeVpnService.CHANNEL_ID
+            } else {
+                CHANNEL_ID
+            }
+            val openIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val contentPendingIntent = PendingIntent.getActivity(
+                context,
+                1,
+                openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+
+            val builder = NotificationCompat.Builder(context, channelId)
+                .setSmallIcon(R.drawable.ic_stat_netlock)
+                .setOngoing(true)
+                .setSilent(true)
+                .setOnlyAlertOnce(true)
+                .setContentIntent(contentPendingIntent)
+
+            if (state.isFreeze) {
+                builder
+                    .setContentTitle("Freeze")
+                    .setPriority(NotificationCompat.PRIORITY_LOW)
+                if (state.contentText != null) {
+                    builder.setContentText(state.contentText)
+                }
+                if (state.endsAtEpochMs != null) {
+                    builder
+                        .setWhen(state.endsAtEpochMs)
+                        .setShowWhen(true)
+                        .setUsesChronometer(true)
+                        .setChronometerCountDown(true)
+                } else {
+                    builder.setShowWhen(false)
+                }
+            } else {
+                builder
+                    .setContentTitle("Live sync")
+                    .setShowWhen(false)
+                    .setPriority(NotificationCompat.PRIORITY_MIN)
+            }
+
+            return builder.build()
+        }
+
+        fun refreshNotificationIfRunning(context: Context, eval: EvaluationResult) {
+            val appCtx = context.applicationContext
+            val state = computeNotificationState(eval)
+            synchronized(notificationLock) {
+                if (!foregroundActive || !LiveSyncController.shouldStream()) return
+                if (state == lastNotificationState) return
+                val nm = appCtx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                nm.notify(NOTIFICATION_ID, buildNotification(appCtx, state))
+                lastNotificationState = state
+            }
         }
 
         fun ensureNotificationChannel(context: Context) {
