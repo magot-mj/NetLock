@@ -231,99 +231,21 @@ object PolicyEvaluator {
         return result
     }
 
+    private data class KillSwitchEval(
+        val policy: NetLockPolicy,
+        val active: Boolean,
+        val remainingMs: Long
+    )
+
     fun evaluate(policy: NetLockPolicy, clock: ClockSnapshot): EvaluationResult {
-        var working = policy
+        var working = expireLocalSchedules(policy, clock)
+        working = maturePendingQueue(working, clock)
+        val ksEval = evaluateKillSwitch(working, clock)
+        working = ksEval.policy
+        val killSwitchActive = ksEval.active
+        val killSwitchRemainingMs = ksEval.remainingMs
 
-        // 0. Auto-disable expired local schedules
-        val expiredUpdated = working.schedules.map { sched ->
-            if (sched.enabled && sched.expiresAtMs > 0L && clock.epochMs >= sched.expiresAtMs) {
-                sched.copy(enabled = false, updatedAtMs = clock.epochMs)
-            } else {
-                sched
-            }
-        }
-        if (expiredUpdated != working.schedules) {
-            working = working.copy(schedules = expiredUpdated)
-        }
-
-        // 1. Strict serial FIFO maturation for ACTIVE items + independent LOCKED_IN maturation
-        var queue = working.pendingChanges
-        var didMature = false
-        while (true) {
-            queue = syncQueueHead(queue, working, clock)
-            val maturedIdx = queue.indexOfFirst { item ->
-                (item.status == PendingStatus.ACTIVE || item.status == PendingStatus.LOCKED_IN) &&
-                    item.effectiveAtMs != null &&
-                    remainingMs(
-                        targetEpochMs = item.effectiveAtMs,
-                        durationMs = item.durationMs,
-                        createdElapsedMs = item.createdAtElapsedMs,
-                        createdBootCount = item.bootCount,
-                        clock = clock
-                    ) == 0L
-            }
-            if (maturedIdx < 0) break
-            working = applyMaturedAction(working, queue[maturedIdx].action, clock)
-            queue = queue.toMutableList().apply { removeAt(maturedIdx) }
-            didMature = true
-        }
-        queue = queue.map { item ->
-            if ((item.status == PendingStatus.ACTIVE || item.status == PendingStatus.LOCKED_IN) &&
-                item.effectiveAtMs != null &&
-                item.bootCount != clock.bootCount
-            ) {
-                val rem = remainingMs(
-                    targetEpochMs = item.effectiveAtMs,
-                    durationMs = item.durationMs,
-                    createdElapsedMs = item.createdAtElapsedMs,
-                    createdBootCount = item.bootCount,
-                    clock = clock
-                )
-                item.copy(
-                    effectiveAtMs = clock.epochMs + rem,
-                    durationMs = rem,
-                    createdAtElapsedMs = clock.elapsedMs,
-                    bootCount = clock.bootCount
-                )
-            } else {
-                item
-            }
-        }
-        if (didMature || queue != working.pendingChanges) {
-            working = working.copy(pendingChanges = queue)
-        }
-
-        // 2. Evaluate kill switch (with monotonic protection & reboot re-anchoring)
-        var killSwitchActive = false
-        var killSwitchRemainingMs = 0L
-        val currentKs = working.killSwitch
-        if (currentKs != null) {
-            val rem = remainingMs(
-                targetEpochMs = currentKs.endsAtEpochMs,
-                durationMs = currentKs.durationMs,
-                createdElapsedMs = currentKs.startedAtElapsedMs,
-                createdBootCount = currentKs.bootCount,
-                clock = clock
-            )
-            if (rem == 0L) {
-                working = working.copy(killSwitch = null)
-            } else {
-                killSwitchActive = true
-                killSwitchRemainingMs = rem
-                if (currentKs.bootCount != clock.bootCount) {
-                    working = working.copy(
-                        killSwitch = currentKs.copy(
-                            endsAtEpochMs = clock.epochMs + rem,
-                            durationMs = rem,
-                            startedAtElapsedMs = clock.elapsedMs,
-                            bootCount = clock.bootCount
-                        )
-                    )
-                }
-            }
-        }
-
-        // 3. Evaluate local schedules in device timezone & group schedules in group timezone
+        // Evaluate local schedules in device timezone & group schedules in group timezone.
         val localZdt = ZonedDateTime.ofInstant(Instant.ofEpochMilli(clock.epochMs), clock.zoneId)
         val activeLocalSchedules = working.schedules.filter {
             activeWindowEnd(it, localZdt, clock.epochMs).active
@@ -342,15 +264,12 @@ object PolicyEvaluator {
         val allActiveSchedules = activeLocalSchedules + activeGroupSchedules
         val ksBlocksInternet = killSwitchActive && working.killSwitch?.blockAllInternet != false
         val blockAllInternet = ksBlocksInternet || allActiveSchedules.any { it.blockAllInternet }
-        val suspendTriggered = (killSwitchActive && working.killSwitch?.suspendNonEssential == true) ||
+        val ksSuspends = killSwitchActive && working.killSwitch?.suspendNonEssential == true
+        val suspendTriggered = ksSuspends ||
             activeLocalSchedules.any { it.suspendNonEssential } ||
             activeGroupSchedules.any { it.suspendNonEssential }
 
-        val ksScope = if (killSwitchActive && working.killSwitch?.suspendNonEssential == true) {
-            working.killSwitch.suspendScope
-        } else {
-            SuspendMode.CUSTOM
-        }
+        val ksScope = if (ksSuspends) working.killSwitch.suspendScope else SuspendMode.CUSTOM
         val schedScope = allActiveSchedules
             .filter { it.suspendNonEssential }
             .maxByOrNull { DelayClassifier.suspendModeRank(it.suspendScope) }
@@ -395,17 +314,13 @@ object PolicyEvaluator {
         val effectiveDns = mergeStricterDns(working.dns, groupSnapshot?.policy?.dns)
         val effectiveDelayMinutes = working.effectiveDelayMinutes()
 
-        // 4. Expire matured Device Owner release after 15m or clear whenever a lock is active
-        val maturedAt = working.releaseDeviceOwnerMaturedAtEpochMs
-        if (maturedAt != null) {
-            val expired = clock.epochMs < maturedAt ||
-                clock.epochMs - maturedAt >= RELEASE_DPC_WINDOW_MS
-            if (killSwitchActive || activeScheduleIds.isNotEmpty() || activeGroupScheduleIds.isNotEmpty() || expired) {
-                working = working.copy(releaseDeviceOwnerMaturedAtEpochMs = null)
-            }
-        }
+        working = expireMaturedRelease(
+            policy = working,
+            killSwitchActive = killSwitchActive,
+            hasActiveSchedules = activeScheduleIds.isNotEmpty() || activeGroupScheduleIds.isNotEmpty(),
+            clock = clock
+        )
 
-        // 5. Compute earliest upcoming transition timestamp
         val nextTransitionEpochMs = computeNextTransitionEpochMs(
             policy = working,
             killSwitchRemainingMs = killSwitchRemainingMs,
@@ -414,47 +329,36 @@ object PolicyEvaluator {
             groupZdt = groupZdt
         )
 
+        val ksEndEpochMs = clock.epochMs + killSwitchRemainingMs
         val internetBlockEndsAtEpochMs = if (!blockAllInternet) {
             null
         } else {
-            val activeNetWindows = buildList<Long?> {
-                if (ksBlocksInternet) {
-                    add(clock.epochMs + killSwitchRemainingMs)
-                }
-                activeLocalSchedules
-                    .filter { it.blockAllInternet }
-                    .forEach { add(activeWindowEnd(it, localZdt, clock.epochMs).endEpochMs) }
-                activeGroupSchedules
-                    .filter { it.blockAllInternet }
-                    .forEach { add(activeWindowEnd(it, groupZdt, clock.epochMs).endEpochMs) }
-            }
-            if (activeNetWindows.any { it == null }) null else activeNetWindows.filterNotNull().maxOrNull()
+            maxActiveWindowEndMs(
+                includeKillSwitch = ksBlocksInternet,
+                killSwitchEndEpochMs = ksEndEpochMs,
+                localSchedules = activeLocalSchedules.filter { it.blockAllInternet },
+                groupSchedules = activeGroupSchedules.filter { it.blockAllInternet },
+                localZdt = localZdt,
+                groupZdt = groupZdt,
+                nowEpochMs = clock.epochMs
+            )
         }
 
         val suspendActive = suspendAllUserApps || suspendNonEssential || desiredSuspendedPackages.isNotEmpty()
-        val effectiveMode = when {
-            blockAllInternet && suspendActive && anyActiveBlocksEssentialInternet -> EffectiveMode.BLACKOUT
-            blockAllInternet && suspendActive -> EffectiveMode.FOCUS
-            blockAllInternet -> EffectiveMode.LOCK
-            suspendActive -> EffectiveMode.FREEZE
-            else -> EffectiveMode.UNLOCKED
-        }
+        val effectiveMode = resolveEffectiveMode(blockAllInternet, suspendActive, anyActiveBlocksEssentialInternet)
 
         val freezeEndsAtEpochMs = if (effectiveMode != EffectiveMode.FREEZE) {
             null
         } else {
-            val activeFreezeWindows = buildList<Long?> {
-                if (killSwitchActive && working.killSwitch?.suspendNonEssential == true) {
-                    add(clock.epochMs + killSwitchRemainingMs)
-                }
-                activeLocalSchedules
-                    .filter { it.suspendNonEssential || it.blockedPackages.isNotEmpty() }
-                    .forEach { add(activeWindowEnd(it, localZdt, clock.epochMs).endEpochMs) }
-                activeGroupSchedules
-                    .filter { it.suspendNonEssential || it.blockedPackages.isNotEmpty() }
-                    .forEach { add(activeWindowEnd(it, groupZdt, clock.epochMs).endEpochMs) }
-            }
-            if (activeFreezeWindows.any { it == null }) null else activeFreezeWindows.filterNotNull().maxOrNull()
+            maxActiveWindowEndMs(
+                includeKillSwitch = ksSuspends,
+                killSwitchEndEpochMs = ksEndEpochMs,
+                localSchedules = activeLocalSchedules.filter { it.suspendNonEssential || it.blockedPackages.isNotEmpty() },
+                groupSchedules = activeGroupSchedules.filter { it.suspendNonEssential || it.blockedPackages.isNotEmpty() },
+                localZdt = localZdt,
+                groupZdt = groupZdt,
+                nowEpochMs = clock.epochMs
+            )
         }
 
         return EvaluationResult(
@@ -480,6 +384,139 @@ object PolicyEvaluator {
             freezeEndsAtEpochMs = freezeEndsAtEpochMs,
             nextTransitionEpochMs = nextTransitionEpochMs
         )
+    }
+
+    private fun expireLocalSchedules(policy: NetLockPolicy, clock: ClockSnapshot): NetLockPolicy {
+        val expiredUpdated = policy.schedules.map { sched ->
+            if (sched.enabled && sched.expiresAtMs > 0L && clock.epochMs >= sched.expiresAtMs) {
+                sched.copy(enabled = false, updatedAtMs = clock.epochMs)
+            } else {
+                sched
+            }
+        }
+        return if (expiredUpdated != policy.schedules) policy.copy(schedules = expiredUpdated) else policy
+    }
+
+    private fun maturePendingQueue(policy: NetLockPolicy, clock: ClockSnapshot): NetLockPolicy {
+        var working = policy
+        var queue = working.pendingChanges
+        var didMature = false
+        while (true) {
+            queue = syncQueueHead(queue, working, clock)
+            val maturedIdx = queue.indexOfFirst { item ->
+                (item.status == PendingStatus.ACTIVE || item.status == PendingStatus.LOCKED_IN) &&
+                    item.effectiveAtMs != null &&
+                    remainingMs(
+                        targetEpochMs = item.effectiveAtMs,
+                        durationMs = item.durationMs,
+                        createdElapsedMs = item.createdAtElapsedMs,
+                        createdBootCount = item.bootCount,
+                        clock = clock
+                    ) == 0L
+            }
+            if (maturedIdx < 0) break
+            working = applyMaturedAction(working, queue[maturedIdx].action, clock)
+            queue = queue.toMutableList().apply { removeAt(maturedIdx) }
+            didMature = true
+        }
+        queue = queue.map { item ->
+            if ((item.status == PendingStatus.ACTIVE || item.status == PendingStatus.LOCKED_IN) &&
+                item.effectiveAtMs != null &&
+                item.bootCount != clock.bootCount
+            ) {
+                val rem = remainingMs(
+                    targetEpochMs = item.effectiveAtMs,
+                    durationMs = item.durationMs,
+                    createdElapsedMs = item.createdAtElapsedMs,
+                    createdBootCount = item.bootCount,
+                    clock = clock
+                )
+                item.copy(
+                    effectiveAtMs = clock.epochMs + rem,
+                    durationMs = rem,
+                    createdAtElapsedMs = clock.elapsedMs,
+                    bootCount = clock.bootCount
+                )
+            } else {
+                item
+            }
+        }
+        return if (didMature || queue != working.pendingChanges) {
+            working.copy(pendingChanges = queue)
+        } else {
+            working
+        }
+    }
+
+    private fun evaluateKillSwitch(policy: NetLockPolicy, clock: ClockSnapshot): KillSwitchEval {
+        val currentKs = policy.killSwitch ?: return KillSwitchEval(policy, active = false, remainingMs = 0L)
+        val rem = remainingMs(
+            targetEpochMs = currentKs.endsAtEpochMs,
+            durationMs = currentKs.durationMs,
+            createdElapsedMs = currentKs.startedAtElapsedMs,
+            createdBootCount = currentKs.bootCount,
+            clock = clock
+        )
+        if (rem == 0L) {
+            return KillSwitchEval(policy.copy(killSwitch = null), active = false, remainingMs = 0L)
+        }
+        val updated = if (currentKs.bootCount != clock.bootCount) {
+            policy.copy(
+                killSwitch = currentKs.copy(
+                    endsAtEpochMs = clock.epochMs + rem,
+                    durationMs = rem,
+                    startedAtElapsedMs = clock.elapsedMs,
+                    bootCount = clock.bootCount
+                )
+            )
+        } else {
+            policy
+        }
+        return KillSwitchEval(updated, active = true, remainingMs = rem)
+    }
+
+    private fun expireMaturedRelease(
+        policy: NetLockPolicy,
+        killSwitchActive: Boolean,
+        hasActiveSchedules: Boolean,
+        clock: ClockSnapshot
+    ): NetLockPolicy {
+        val maturedAt = policy.releaseDeviceOwnerMaturedAtEpochMs ?: return policy
+        val expired = clock.epochMs < maturedAt || clock.epochMs - maturedAt >= RELEASE_DPC_WINDOW_MS
+        return if (killSwitchActive || hasActiveSchedules || expired) {
+            policy.copy(releaseDeviceOwnerMaturedAtEpochMs = null)
+        } else {
+            policy
+        }
+    }
+
+    private fun maxActiveWindowEndMs(
+        includeKillSwitch: Boolean,
+        killSwitchEndEpochMs: Long,
+        localSchedules: List<Schedule>,
+        groupSchedules: List<Schedule>,
+        localZdt: ZonedDateTime,
+        groupZdt: ZonedDateTime,
+        nowEpochMs: Long
+    ): Long? {
+        val windows = buildList<Long?> {
+            if (includeKillSwitch) add(killSwitchEndEpochMs)
+            localSchedules.forEach { add(activeWindowEnd(it, localZdt, nowEpochMs).endEpochMs) }
+            groupSchedules.forEach { add(activeWindowEnd(it, groupZdt, nowEpochMs).endEpochMs) }
+        }
+        return if (windows.any { it == null }) null else windows.filterNotNull().maxOrNull()
+    }
+
+    private fun resolveEffectiveMode(
+        blockAllInternet: Boolean,
+        suspendActive: Boolean,
+        anyActiveBlocksEssentialInternet: Boolean
+    ): EffectiveMode = when {
+        blockAllInternet && suspendActive && anyActiveBlocksEssentialInternet -> EffectiveMode.BLACKOUT
+        blockAllInternet && suspendActive -> EffectiveMode.FOCUS
+        blockAllInternet -> EffectiveMode.LOCK
+        suspendActive -> EffectiveMode.FREEZE
+        else -> EffectiveMode.UNLOCKED
     }
 
     private fun applyMaturedAction(

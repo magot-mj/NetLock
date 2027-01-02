@@ -52,7 +52,7 @@ import com.netlock.app.model.EffectiveMode
 import com.netlock.app.model.MAX_KILL_SWITCH_MINUTES
 import com.netlock.app.model.SuspendMode
 import com.netlock.app.ui.NetLockUiState
-import com.netlock.app.ui.NetLockViewModel
+import com.netlock.app.ui.formatCountdown
 import com.netlock.app.ui.components.LockMode
 import com.netlock.app.ui.components.LockModeSelector
 import com.netlock.app.ui.components.MinimalCard
@@ -233,7 +233,7 @@ fun ControlScreen(
                 val progress = (1f - (remainingMs.toFloat() / totalMs.toFloat())).coerceIn(0f, 1f)
 
                 Text(
-                    text = NetLockViewModel.formatCountdown(remainingMs),
+                    text = formatCountdown(remainingMs),
                     style = MaterialTheme.typography.headlineLarge,
                     fontFamily = FontFamily.Monospace,
                     fontWeight = FontWeight.SemiBold,

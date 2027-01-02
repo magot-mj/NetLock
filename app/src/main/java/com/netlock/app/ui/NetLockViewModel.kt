@@ -1,13 +1,6 @@
 package com.netlock.app.ui
 
-import android.Manifest
-import android.app.AlarmManager
 import android.app.Application
-import android.content.Context
-import android.content.pm.ApplicationInfo
-import android.content.pm.PackageManager
-import android.os.PowerManager
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.netlock.app.data.PolicyRepository
@@ -19,6 +12,7 @@ import com.netlock.app.dpc.ProtectedPackages
 import com.netlock.app.model.DnsConfig
 import com.netlock.app.model.EvaluationResult
 import com.netlock.app.model.Hardening
+import com.netlock.app.model.InstalledApp
 import com.netlock.app.model.NetLockPolicy
 import com.netlock.app.model.PendingChange
 import com.netlock.app.model.PendingStatus
@@ -42,16 +36,7 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.time.Instant
 import java.time.ZoneId
-import java.time.ZonedDateTime
-import java.time.format.TextStyle
-import java.util.Locale
-
-data class InstalledAppItem(
-    val packageName: String,
-    val label: String
-)
 
 data class PendingChangeUiItem(
     val change: PendingChange,
@@ -64,20 +49,13 @@ data class ServerPendingUiItem(
     val remainingMs: Long?
 )
 
-data class OneUiDiagnostics(
-    val isDeviceOwner: Boolean = false,
-    val isIgnoringBatteryOptimizations: Boolean = false,
-    val canScheduleExactAlarms: Boolean = true,
-    val hasNotificationPermission: Boolean = true
-)
-
 data class NetLockUiState(
     val policy: NetLockPolicy = NetLockPolicy(),
     val evaluation: EvaluationResult? = null,
     val pendingWithRemaining: List<PendingChangeUiItem> = emptyList(),
     val serverPending: List<ServerPendingUiItem> = emptyList(),
     val diagnostics: OneUiDiagnostics = OneUiDiagnostics(),
-    val installedApps: List<InstalledAppItem> = emptyList(),
+    val installedApps: List<InstalledApp> = emptyList(),
     val nowEpochMs: Long = System.currentTimeMillis()
 )
 
@@ -87,8 +65,8 @@ class NetLockViewModel(application: Application) : AndroidViewModel(application)
     private val repo = PolicyRepository.getInstance(appContext)
     private val dpc = DpcController(appContext)
 
-    private val _diagnostics = MutableStateFlow(readDiagnostics())
-    private val _installedApps = MutableStateFlow<List<InstalledAppItem>>(emptyList())
+    private val _diagnostics = MutableStateFlow(readOneUiDiagnostics(appContext, dpc))
+    private val _installedApps = MutableStateFlow<List<InstalledApp>>(emptyList())
     private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()
 
@@ -155,7 +133,7 @@ class NetLockViewModel(application: Application) : AndroidViewModel(application)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
-        initialValue = NetLockUiState(diagnostics = readDiagnostics())
+        initialValue = NetLockUiState(diagnostics = readOneUiDiagnostics(appContext, dpc))
     )
 
     init {
@@ -164,7 +142,7 @@ class NetLockViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun refreshStatus() {
-        _diagnostics.value = readDiagnostics()
+        _diagnostics.value = readOneUiDiagnostics(appContext, dpc)
         triggerReconcileAsync()
         val now = System.currentTimeMillis()
         if (now - lastAutoSyncEpochMs >= 30_000L) {
@@ -176,23 +154,7 @@ class NetLockViewModel(application: Application) : AndroidViewModel(application)
     fun loadInstalledApps() {
         viewModelScope.launch {
             val apps = withContext(Dispatchers.IO) {
-                val pm = appContext.packageManager
-                val protected = ProtectedPackages.getProtectedSet(appContext)
-                val installed = pm.getInstalledApplications(PackageManager.ApplicationInfoFlags.of(0L))
-                installed
-                    .asSequence()
-                    .filter { info ->
-                        info.packageName !in protected &&
-                            (pm.getLaunchIntentForPackage(info.packageName) != null ||
-                                (info.flags and ApplicationInfo.FLAG_SYSTEM) == 0)
-                    }
-                    .map { info ->
-                        val label = runCatching { pm.getApplicationLabel(info).toString() }
-                            .getOrDefault(info.packageName)
-                        InstalledAppItem(packageName = info.packageName, label = label)
-                    }
-                    .sortedBy { it.label.lowercase() }
-                    .toList()
+                ProtectedPackages.getInstalledAppInfos(appContext)
             }
             _installedApps.value = apps
         }
@@ -325,7 +287,6 @@ class NetLockViewModel(application: Application) : AndroidViewModel(application)
                     syncConfig = baseCfg.copy(
                         enabled = enabled,
                         serverUrl = normalizedUrl,
-                        authToken = "",
                         deviceName = deviceName.trim().ifBlank { baseCfg.deviceName },
                         lastSyncStatus = if (!enabled) "Disabled" else baseCfg.lastSyncStatus
                     )
@@ -393,7 +354,7 @@ class NetLockViewModel(application: Application) : AndroidViewModel(application)
                 )
             }
             PolicyEnforcer.reconcile(appContext)
-            _diagnostics.value = readDiagnostics()
+            _diagnostics.value = readOneUiDiagnostics(appContext, dpc)
             _snackbarEvents.tryEmit("Device Owner released")
         }
     }
@@ -404,11 +365,9 @@ class NetLockViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch(Dispatchers.IO) {
             val clock = PolicyEnforcer.createClockSnapshot(appContext)
             var capturedOutcome: MutationOutcome? = null
-            var capturedDelayMinutes = 0
 
             repo.update { raw ->
                 val current = PolicyEvaluator.evaluate(raw, clock).updatedPolicy
-                capturedDelayMinutes = current.effectiveDelayMinutes()
                 val outcome = mutate(current, clock)
                 capturedOutcome = outcome
                 when (outcome) {
@@ -421,13 +380,13 @@ class NetLockViewModel(application: Application) : AndroidViewModel(application)
             when (val outcome = capturedOutcome) {
                 is MutationOutcome.AppliedImmediately -> {
                     PolicyEnforcer.reconcile(appContext)
-                    _diagnostics.value = readDiagnostics()
+                    _diagnostics.value = readOneUiDiagnostics(appContext, dpc)
                     _snackbarEvents.tryEmit(outcome.message)
                 }
 
                 is MutationOutcome.QueuedWithDelay -> {
                     PolicyEnforcer.reconcile(appContext)
-                    _diagnostics.value = readDiagnostics()
+                    _diagnostics.value = readOneUiDiagnostics(appContext, dpc)
                     val msg = if (outcome.change.status == PendingStatus.LOCKED_IN && outcome.change.effectiveAtMs != null) {
                         "${formatEffectiveTime(outcome.change.effectiveAtMs, clock.zoneId, clock.epochMs)} · ${outcome.change.summary}"
                     } else {
@@ -459,7 +418,7 @@ class NetLockViewModel(application: Application) : AndroidViewModel(application)
             try {
                 when (val result = SyncManager.syncNow(appContext, forceFullPull = forceFullPull)) {
                     is SyncRunResult.Success -> {
-                        _diagnostics.value = readDiagnostics()
+                        _diagnostics.value = readOneUiDiagnostics(appContext, dpc)
                         if (showToast) {
                             _snackbarEvents.tryEmit("Synced · ${result.groupName} (${result.revision})")
                         }
@@ -485,56 +444,17 @@ class NetLockViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 PolicyEnforcer.reconcile(appContext)
-                _diagnostics.value = readDiagnostics()
+                _diagnostics.value = readOneUiDiagnostics(appContext, dpc)
             } finally {
                 reconcileInFlight = false
             }
         }
     }
 
-    private fun readDiagnostics(): OneUiDiagnostics {
-        val pm = appContext.getSystemService(Context.POWER_SERVICE) as PowerManager
-        val am = appContext.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-
-        val ignoringBattery = pm.isIgnoringBatteryOptimizations(appContext.packageName)
-        val exactAlarms = am.canScheduleExactAlarms()
-        val notifications = ContextCompat.checkSelfPermission(
-            appContext,
-            Manifest.permission.POST_NOTIFICATIONS
-        ) == PackageManager.PERMISSION_GRANTED
-
-        return OneUiDiagnostics(
-            isDeviceOwner = dpc.isDeviceOwner(),
-            isIgnoringBatteryOptimizations = ignoringBattery,
-            canScheduleExactAlarms = exactAlarms,
-            hasNotificationPermission = notifications
-        )
-    }
-
     companion object {
-        fun formatCountdown(remainingMs: Long): String {
-            val totalSeconds = (remainingMs / 1_000L).coerceAtLeast(0L)
-            val days = totalSeconds / 86_400L
-            val rem = totalSeconds % 86_400L
-            val hours = rem / 3600L
-            val minutes = (rem % 3600L) / 60L
-            val seconds = rem % 60L
-            return if (days > 0L) {
-                "%dd %02d:%02d:%02d".format(days, hours, minutes, seconds)
-            } else {
-                "%02d:%02d:%02d".format(hours, minutes, seconds)
-            }
-        }
+        fun formatCountdown(remainingMs: Long): String = com.netlock.app.ui.formatCountdown(remainingMs)
 
-        fun formatEffectiveTime(effectiveAtMs: Long, zoneId: ZoneId, nowEpochMs: Long): String {
-            val effZdt = ZonedDateTime.ofInstant(Instant.ofEpochMilli(effectiveAtMs), zoneId)
-            val nowZdt = ZonedDateTime.ofInstant(Instant.ofEpochMilli(nowEpochMs), zoneId)
-            return if (effZdt.toLocalDate() == nowZdt.toLocalDate()) {
-                "%02d:%02d".format(effZdt.hour, effZdt.minute)
-            } else {
-                val day = effZdt.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.US)
-                "$day %02d:%02d".format(effZdt.hour, effZdt.minute)
-            }
-        }
+        fun formatEffectiveTime(effectiveAtMs: Long, zoneId: ZoneId, nowEpochMs: Long): String =
+            com.netlock.app.ui.formatEffectiveTime(effectiveAtMs, zoneId, nowEpochMs)
     }
 }

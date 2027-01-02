@@ -14,7 +14,6 @@ const val RELEASE_DPC_WINDOW_MS:    Long = 15 * 60_000L
 data class SyncConfig(
     val enabled: Boolean = false,
     val serverUrl: String = "",
-    val authToken: String = "",
     val deviceId: String = "",
     val deviceName: String = "",
     val lastSyncEpochMs: Long? = null,
@@ -52,7 +51,7 @@ data class KillSwitchState(
     val durationMs: Long,
     val startedAtElapsedMs: Long,
     val bootCount: Int,
-    val reason: String = "Kill Switch",
+    val reason: String = "Quick Lock",
     val blockAllInternet: Boolean = true,
     val allowEssentialApps: Boolean = true,
     val suspendNonEssential: Boolean = false,

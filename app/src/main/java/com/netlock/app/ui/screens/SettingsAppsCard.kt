@@ -18,8 +18,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.netlock.app.model.InstalledApp
 import com.netlock.app.model.SuspendMode
-import com.netlock.app.ui.InstalledAppItem
 import com.netlock.app.ui.components.AppPickerDialog
 import com.netlock.app.ui.components.MinimalCard
 import com.netlock.app.ui.components.TogglePill
@@ -63,7 +63,7 @@ internal fun SettingsAppsCard(
 
 @Composable
 internal fun SuspendPolicyDialog(
-    apps: List<InstalledAppItem>,
+    apps: List<InstalledApp>,
     initialMode: SuspendMode,
     initialPackages: Set<String>,
     groupBlockedPackages: Set<String>,

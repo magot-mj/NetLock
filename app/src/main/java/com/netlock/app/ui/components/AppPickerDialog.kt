@@ -36,11 +36,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
-import com.netlock.app.ui.InstalledAppItem
+import com.netlock.app.model.InstalledApp
 
 @Composable
 fun AppPickerDialog(
-    apps: List<InstalledAppItem>,
+    apps: List<InstalledApp>,
     selected: Set<String>,
     title: String,
     titleBuilder: ((Int) -> String)? = null,

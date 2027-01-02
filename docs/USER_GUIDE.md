@@ -73,11 +73,17 @@ Expected output: `Success: Device owner set to package ComponentInfo{com.netlock
    - **Notifications**
 3. Open **Samsung Settings → Device care → Battery → Background usage limits → Never auto sleeping apps** and add **NetLock** so One UI never delays scheduled transitions.
 
-### Upgrading NetLock Later
+### Upgrading & Rolling Back NetLock Later
 When updating to a newer APK built with the same release signing keystore:
 ```sh
-./dev.sh deploy-phone           # single connected device
-./dev.sh deploy-phone <serial>  # when multiple devices are connected (see `adb devices`)
+./dev.sh archive-release              # snapshot current verified APK + server binary before changing versions
+./dev.sh deploy-phone                 # single connected device
+./dev.sh deploy-phone <serial>        # when multiple devices are connected (see `adb devices`)
+```
+To roll back without git revert or recompiling (keep `versionCode` unchanged during testing so Android accepts same-`versionCode` replacement):
+```sh
+./dev.sh deploy-phone --apk /mnt/data/archive/netlock/releases/netlock-v2.2.0-vc3-daa1851.apk
+./dev.sh deploy-server --bin /mnt/data/archive/netlock/releases/netlock-server-v2.2.0-daa1851
 ```
 Upgrades preserve your Device Owner status, local schedules, active timers, group snapshot, and sync config without needing to re-provision.
 

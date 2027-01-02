@@ -37,7 +37,10 @@ netlock/
 │   │   └── SyncModels.kt                   # v2 DTOs (ServerPendingItem, GroupSnapshot, DevicePolicyResponse, DeviceHeartbeatRequest)
 │   ├── domain/                             # Pure Kotlin (zero android.* imports, 100% JVM-testable)
 │   │   ├── PolicyEvaluator.kt              # Expiry, strict FIFO queue, monotonic timers, Active-Schedule Lock-In, effective(group, local)
-│   │   ├── DelayClassifier.kt              # Tightening vs loosening, mixed hardening split, dedup, DNS/superset helpers
+│   │   ├── DelayClassifier.kt              # Public K1 facade, FIFO queue helpers, settings/policy mutations
+│   │   ├── PolicyStrictness.kt             # Pure strictness/superset predicates, DNS/minute formatters
+│   │   ├── ScheduleMutations.kt            # Schedule validation & CRUD mutation classifiers
+│   │   ├── KillSwitchMutations.kt          # Quick Lock engage/extend & one-way tighten mutations
 │   │   └── GroupSyncEngine.kt              # Pull-only v2 snapshot applier + (groupId, groupRevision) check
 │   ├── data/
 │   │   └── PolicyRepository.kt             # Direct-Boot Device Protected Storage JSON + fsync + .bak recovery
@@ -62,15 +65,19 @@ netlock/
 │       ├── theme/Theme.kt
 │       ├── components/AppPickerDialog.kt   # Shared multi-select app picker dialog
 │       ├── NetLockViewModel.kt             # 1s ticker StateFlow, atomic repo.update mutations, serverPending UI items
+│       ├── TimeFormatters.kt               # Shared countdown, effective-time, and HH:MM formatters
+│       ├── OneUiDiagnostics.kt             # One UI Device Owner, battery, exact alarm, and notification checks
 │       └── screens/
 │           ├── ControlScreen.kt
 │           ├── SchedulesScreen.kt          # List view + ScheduleEditorDialog.kt
 │           ├── ScheduleEditorDialog.kt
 │           ├── PendingScreen.kt
-│           ├── SettingsScreen.kt           # SettingsSyncCard, SettingsAppsCard, SettingsLocksCard
+│           ├── SettingsScreen.kt           # Composes the 5 card files + dialogs
 │           ├── SettingsSyncCard.kt
 │           ├── SettingsAppsCard.kt
-│           └── SettingsLocksCard.kt
+│           ├── SettingsLocksCard.kt        # Allow LAN + 7 hardening toggles
+│           ├── SettingsDnsCard.kt          # Private DNS card (owns draft state)
+│           └── SettingsPermissionsCard.kt  # Permissions Needed + Release Device Owner
 ├── app/src/test/java/com/netlock/app/
 │   ├── data/PolicyRepositoryTest.kt        # 5 tests (atomic write, .bak recovery)
 │   ├── domain/ConformanceTest.kt           # 4 tests (shared spec/conformance/*.json runner)
@@ -163,14 +170,15 @@ All mutations use atomic `PolicyRepository.update { ... }` and converge on `Poli
 Use the unified root bash script [dev.sh](../dev.sh):
 
 ```sh
-./dev.sh gen                    # Regenerate schema_gen.go + GeneratedSchema.kt from spec/schema.json
-./dev.sh test                   # schemagen --check + Go gofmt/vet/race tests + JS module check + Android unit tests
-./dev.sh build                  # Check schema, build ~/.local/bin/netlock + signed app-release.apk
-./dev.sh deploy-server          # Build ~/.local/bin/netlock, restart netlock-sync.service, curl /health
-./dev.sh deploy-phone [serial]  # adb [-s serial] install -r app/build/outputs/apk/release/app-release.apk
-./dev.sh backup                 # Tar ~/.local/share/netlock -> /mnt/data/backup/netlock/ (keep 14, archive older to /mnt/data/archive/)
-./dev.sh install-hooks          # Symlink scripts/pre-push to .git/hooks/pre-push
-./dev.sh status                 # systemctl --user is-active + netlock ctl status
+./dev.sh gen                          # Regenerate schema_gen.go + GeneratedSchema.kt from spec/schema.json
+./dev.sh test                         # schemagen --check + Go gofmt/vet/race tests + JS module check + Android unit tests
+./dev.sh build                        # Check schema, build ~/.local/bin/netlock + signed app-release.apk
+./dev.sh archive-release              # Save app-release.apk + ~/.local/bin/netlock to /mnt/data/archive/netlock/releases/ (SHA-256 dedup)
+./dev.sh deploy-server [--bin PATH]   # Build (or install --bin) ~/.local/bin/netlock, restart netlock-sync.service, curl /health
+./dev.sh deploy-phone [--apk PATH] [serial]  # adb [-s serial] install -r APK (defaults to app-release.apk)
+./dev.sh backup                       # Tar ~/.local/share/netlock -> /mnt/data/backup/netlock/ (keep 14, archive older to /mnt/data/archive/)
+./dev.sh install-hooks                # Symlink scripts/pre-push to .git/hooks/pre-push
+./dev.sh status                       # systemctl --user is-active + netlock ctl status
 ```
 
 - Release APK (`testOnly="false"`, `15m` default / `15m` min delay, R8 minified, signed via gitignored `keystore.properties`): `app/build/outputs/apk/release/app-release.apk`.

@@ -11,6 +11,7 @@ NETLOCK_BIN="$HOME/.local/bin/netlock"
 DATA_DIR="$HOME/.local/share/netlock"
 BACKUP_DIR="/mnt/data/backup/netlock"
 ARCHIVE_DIR="/mnt/data/archive/netlock/backups"
+RELEASES_ARCHIVE_DIR="/mnt/data/archive/netlock/releases"
 BACKUP_KEEP="${BACKUP_KEEP:-14}"
 
 cmd_gen() {
@@ -90,8 +91,90 @@ cmd_build() {
     cmd_build_android
 }
 
+cmd_archive_release() {
+    if [[ ! -f "$RELEASE_APK" ]]; then
+        echo "Release APK not found: $RELEASE_APK (run ./dev.sh build first)" >&2
+        exit 1
+    fi
+    if [[ ! -x "$NETLOCK_BIN" ]]; then
+        echo "Server binary not found: $NETLOCK_BIN (run ./dev.sh build first)" >&2
+        exit 1
+    fi
+
+    local ver_code ver_name srv_ver sha
+    ver_code="$(sed -nE 's/^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' "$ROOT_DIR/app/build.gradle.kts" | head -n1)"
+    ver_name="$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' "$ROOT_DIR/app/build.gradle.kts" | head -n1)"
+    srv_ver="$("$NETLOCK_BIN" version | sed -E 's/^netlock[[:space:]]+v?//')"
+    sha="$(git -C "$ROOT_DIR" rev-parse --short=7 HEAD)"
+    if [[ -n "$(git -C "$ROOT_DIR" status --porcelain)" ]]; then
+        sha="${sha}-dirty"
+    fi
+    if [[ -z "$ver_code" || -z "$ver_name" || -z "$srv_ver" ]]; then
+        echo "Failed to determine version metadata (versionCode=$ver_code, versionName=$ver_name, server=$srv_ver)" >&2
+        exit 1
+    fi
+
+    mkdir -p "$RELEASES_ARCHIVE_DIR"
+
+    archive_artifact() {
+        local src="$1"
+        local dst="$2"
+        local mode="$3"
+        local glob="$4"
+        local src_hash existing existing_hash
+        src_hash="$(sha256sum "$src" | awk '{print $1}')"
+        while IFS= read -r existing; do
+            [[ -f "$existing" ]] || continue
+            existing_hash="$(sha256sum "$existing" | awk '{print $1}')"
+            if [[ "$existing_hash" == "$src_hash" ]]; then
+                echo "Already archived: $existing (sha256=${src_hash:0:12})"
+                return 0
+            fi
+        done < <(find "$RELEASES_ARCHIVE_DIR" -maxdepth 1 -type f -name "$glob" | sort)
+        cp -p "$src" "$dst"
+        chmod "$mode" "$dst"
+        echo "Archived $dst (sha256=${src_hash:0:12})"
+    }
+
+    archive_artifact "$RELEASE_APK" "$RELEASES_ARCHIVE_DIR/netlock-v${ver_name}-vc${ver_code}-${sha}.apk" 0644 '*.apk'
+    archive_artifact "$NETLOCK_BIN" "$RELEASES_ARCHIVE_DIR/netlock-server-v${srv_ver}-${sha}" 0755 'netlock-server-*'
+}
+
 cmd_deploy_server() {
-    cmd_build_server
+    local bin_path=""
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --bin)
+                if [[ $# -lt 2 || -z "$2" ]]; then
+                    echo "Missing value for --bin" >&2
+                    exit 1
+                fi
+                bin_path="$2"
+                shift 2
+                ;;
+            --bin=*)
+                bin_path="${1#--bin=}"
+                shift
+                ;;
+            *)
+                echo "Unknown deploy-server argument: $1" >&2
+                exit 1
+                ;;
+        esac
+    done
+
+    if [[ -n "$bin_path" ]]; then
+        if [[ ! -f "$bin_path" ]]; then
+            echo "Server binary not found: $bin_path" >&2
+            exit 1
+        fi
+        mkdir -p "$(dirname "$NETLOCK_BIN")"
+        cp -p "$bin_path" "$NETLOCK_BIN"
+        chmod 0755 "$NETLOCK_BIN"
+        echo "Installed $bin_path -> $NETLOCK_BIN ($("$NETLOCK_BIN" version))"
+    else
+        cmd_build_server
+    fi
     systemctl --user restart netlock-sync.service
     sleep 1
     curl -fsS http://127.0.0.1:8765/health
@@ -99,14 +182,42 @@ cmd_deploy_server() {
 }
 
 cmd_deploy_phone() {
-    if [[ ! -f "$RELEASE_APK" ]]; then
-        echo "Release APK not found: $RELEASE_APK (run ./dev.sh build first)" >&2
+    local apk_path="$RELEASE_APK"
+    local serial=""
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --apk)
+                if [[ $# -lt 2 || -z "$2" ]]; then
+                    echo "Missing value for --apk" >&2
+                    exit 1
+                fi
+                apk_path="$2"
+                shift 2
+                ;;
+            --apk=*)
+                apk_path="${1#--apk=}"
+                shift
+                ;;
+            *)
+                if [[ -z "$serial" ]]; then
+                    serial="$1"
+                else
+                    echo "Unexpected deploy-phone argument: $1" >&2
+                    exit 1
+                fi
+                shift
+                ;;
+        esac
+    done
+
+    if [[ ! -f "$apk_path" ]]; then
+        echo "APK not found: $apk_path (run ./dev.sh build first)" >&2
         exit 1
     fi
-    if [[ $# -ge 1 && -n "$1" ]]; then
-        adb -s "$1" install -r "$RELEASE_APK"
+    if [[ -n "$serial" ]]; then
+        adb -s "$serial" install -r "$apk_path"
     else
-        adb install -r "$RELEASE_APK"
+        adb install -r "$apk_path"
     fi
 }
 
@@ -160,12 +271,14 @@ Usage: ./dev.sh <command>
 Commands:
   gen                    Regenerate Go and Kotlin schema files from spec/schema.json
   test                   Check generated schema, run Go vet/race tests, check JS modules, and run Android unit tests
-  build                  Check generated schema, build ~/.local/bin/netlock, and build app-release.apk
-  deploy-server          Build ~/.local/bin/netlock, restart netlock-sync.service, and curl /health
-  deploy-phone [serial]  Install app-release.apk via adb install -r (optional device serial)
-  status                 Print systemd service state and netlock ctl status
-  backup                 Archive ~/.local/share/netlock to /mnt/data/backup/netlock/ (older -> /mnt/data/archive)
-  install-hooks          Symlink .git/hooks/pre-push -> scripts/pre-push
+  build                        Check generated schema, build ~/.local/bin/netlock, and build app-release.apk
+  archive-release              Save app-release.apk and ~/.local/bin/netlock to /mnt/data/archive/netlock/releases/
+  deploy-server [--bin PATH]   Build (or install --bin) ~/.local/bin/netlock, restart netlock-sync.service, and curl /health
+  deploy-phone [--apk PATH] [serial]
+                               Install APK via adb install -r (defaults to app-release.apk)
+  status                       Print systemd service state and netlock ctl status
+  backup                       Archive ~/.local/share/netlock to /mnt/data/backup/netlock/ (older -> /mnt/data/archive)
+  install-hooks                Symlink .git/hooks/pre-push -> scripts/pre-push
 EOF
 }
 
@@ -173,7 +286,8 @@ case "${1:-}" in
     gen) cmd_gen ;;
     test) cmd_test ;;
     build) cmd_build ;;
-    deploy-server) cmd_deploy_server ;;
+    archive-release) cmd_archive_release ;;
+    deploy-server) shift; cmd_deploy_server "$@" ;;
     deploy-phone) shift; cmd_deploy_phone "$@" ;;
     status) cmd_status ;;
     backup) cmd_backup ;;

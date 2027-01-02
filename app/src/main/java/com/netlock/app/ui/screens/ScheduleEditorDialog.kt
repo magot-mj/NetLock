@@ -51,9 +51,9 @@ import com.netlock.app.ui.components.LockMode
 import com.netlock.app.ui.components.LockModeSelector
 import com.netlock.app.ui.components.PresetRowWithCustom
 import com.netlock.app.ui.components.lockModeFrom
-import java.time.Instant
+import com.netlock.app.ui.formatEffectiveTime
+import com.netlock.app.ui.formatMinute
 import java.time.ZoneId
-import java.time.ZonedDateTime
 
 internal val DAY_LABELS = listOf(
     1 to "M",
@@ -138,8 +138,7 @@ internal fun ScheduleEditorDialog(
     val confirmLabel = when {
         !willQueue -> "Save"
         lockedIn && lockInEndMs > nowMs + effectiveDelay.toLong() * 60_000L -> {
-            val zdt = ZonedDateTime.ofInstant(Instant.ofEpochMilli(lockInEndMs), clock.zoneId)
-            "At %02d:%02d".format(zdt.hour, zdt.minute)
+            "At ${formatEffectiveTime(lockInEndMs, clock.zoneId, nowMs)}"
         }
         else -> "Queue · ${DelayClassifier.formatMinutes(effectiveDelay)}"
     }
@@ -364,9 +363,4 @@ private fun TimePill(
             )
         }
     }
-}
-
-internal fun formatMinute(minuteOfDay: Int): String {
-    val safe = Math.floorMod(minuteOfDay, 1440)
-    return "%02d:%02d".format(safe / 60, safe % 60)
 }

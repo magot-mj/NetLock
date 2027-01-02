@@ -39,6 +39,7 @@ import com.netlock.app.model.Schedule
 import com.netlock.app.model.SuspendMode
 import com.netlock.app.ui.NetLockUiState
 import com.netlock.app.ui.components.MinimalCard
+import com.netlock.app.ui.formatMinute
 import java.util.UUID
 
 private val DAY_SHORT_NAMES = mapOf(

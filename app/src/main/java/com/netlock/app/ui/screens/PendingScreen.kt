@@ -40,7 +40,8 @@ import com.netlock.app.model.MAX_DELAY_MINUTES
 import com.netlock.app.model.MIN_SELECTABLE_DELAY_MINUTES
 import com.netlock.app.model.PendingStatus
 import com.netlock.app.ui.NetLockUiState
-import com.netlock.app.ui.NetLockViewModel
+import com.netlock.app.ui.formatCountdown
+import com.netlock.app.ui.formatEffectiveTime
 import com.netlock.app.ui.components.MinimalCard
 import com.netlock.app.ui.components.PresetRowWithCustom
 import java.time.ZoneId
@@ -229,13 +230,13 @@ fun PendingScreen(
                             val isLockedIn = item.change.status == PendingStatus.LOCKED_IN && item.change.effectiveAtMs != null
                             Text(
                                 text = when {
-                                    isLockedIn -> NetLockViewModel.formatEffectiveTime(
+                                    isLockedIn -> formatEffectiveTime(
                                         item.change.effectiveAtMs!!,
                                         ZoneId.systemDefault(),
                                         uiState.nowEpochMs
                                     )
                                     item.isActive && item.remainingMs != null ->
-                                        NetLockViewModel.formatCountdown(item.remainingMs)
+                                        formatCountdown(item.remainingMs)
                                     else -> "Queued"
                                 },
                                 style = MaterialTheme.typography.labelMedium,
@@ -288,12 +289,12 @@ fun PendingScreen(
                         )
                         Text(
                             text = when {
-                                isLockedIn -> NetLockViewModel.formatEffectiveTime(
+                                isLockedIn -> formatEffectiveTime(
                                     entry.item.effectiveAtMs!!,
                                     PolicyEvaluator.resolveZoneId(groupSnapshot.timezone, ZoneId.systemDefault()),
                                     uiState.nowEpochMs
                                 )
-                                isActive -> NetLockViewModel.formatCountdown(entry.remainingMs!!)
+                                isActive -> formatCountdown(entry.remainingMs!!)
                                 else -> "Queued"
                             },
                             style = MaterialTheme.typography.labelMedium,

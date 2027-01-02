@@ -71,11 +71,11 @@ object TailscaleSyncClient {
         }
     }
 
-    fun testConnection(serverUrl: String, authToken: String = ""): Result<HealthResponse> = runCatching {
+    fun testConnection(serverUrl: String): Result<HealthResponse> = runCatching {
         val base = normalizeBaseUrl(serverUrl)
         require(base.isNotBlank()) { "Server URL is empty." }
 
-        val conn = openConnection("$base/health", "GET", authToken)
+        val conn = openConnection("$base/health", "GET")
         try {
             val code = conn.responseCode
             val body = readBody(conn, code)
@@ -106,7 +106,7 @@ object TailscaleSyncClient {
             }
         }
 
-        val conn = openConnection("$base/v2/device/policy?$query", "GET", "")
+        val conn = openConnection("$base/v2/device/policy?$query", "GET")
         try {
             val code = conn.responseCode
             val body = readBody(conn, code)
@@ -124,7 +124,7 @@ object TailscaleSyncClient {
         val base = normalizeBaseUrl(serverUrl)
         require(base.isNotBlank()) { "Server URL is empty." }
 
-        val conn = openConnection("$base/v2/device/heartbeat", "POST", "")
+        val conn = openConnection("$base/v2/device/heartbeat", "POST")
         conn.doOutput = true
         try {
             val payloadJson = json.encodeToString(DeviceHeartbeatRequest.serializer(), request)
@@ -199,7 +199,7 @@ object TailscaleSyncClient {
 
     private fun encode(value: String): String = URLEncoder.encode(value, "UTF-8")
 
-    private fun openConnection(urlString: String, method: String, authToken: String): HttpURLConnection {
+    private fun openConnection(urlString: String, method: String): HttpURLConnection {
         val url = URL(urlString)
         val conn = url.openConnection() as HttpURLConnection
         conn.requestMethod = method
@@ -208,9 +208,6 @@ object TailscaleSyncClient {
         conn.setRequestProperty("Accept", "application/json")
         if (method == "POST") {
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-        }
-        if (authToken.isNotBlank()) {
-            conn.setRequestProperty("Authorization", "Bearer ${authToken.trim()}")
         }
         return conn
     }

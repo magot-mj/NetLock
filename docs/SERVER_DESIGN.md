@@ -40,7 +40,11 @@ netlock/server/
     │   └── wire.go             # HTTP DTOs (v2 device, v2 admin, health, error)
     ├── policy/                 # Pure domain logic (ZERO I/O; injected clock for deterministic tests)
     │   ├── evaluator.go        # Timezone-aware schedule windows, active-window end, FIFO queue maturation
-    │   ├── classifier.go       # Tightening vs loosening (10,080-min weekly superset, hardening, DNS, LAN, group move)
+    │   ├── classifier.go       # Outcome, FIFO queue helpers, settings/app-list/group-move mutations
+    │   ├── strictness.go       # Pure strictness/superset predicates (10,080-min weekly proof, DNS, hardening, LAN)
+    │   ├── schedules.go        # Schedule validation and Upsert/Disable/Delete mutations
+    │   ├── killswitch.go       # RemoteKillSwitch engage/extend and one-way tighten mutations
+    │   ├── conformance_test.go # Shared spec/conformance/*.json runner
     │   └── policy_test.go
     ├── store/                  # Storage HAL interface + Atomic JSON implementation
     │   ├── store.go            # Store interface (LoadConfig, LoadState, SaveState, AppendAudit, ReadAuditTail)

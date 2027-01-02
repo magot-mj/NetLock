@@ -30,7 +30,6 @@ import androidx.compose.ui.unit.dp
 import com.netlock.app.BuildConfig
 import com.netlock.app.domain.DelayClassifier
 import com.netlock.app.model.DnsConfig
-import com.netlock.app.model.DnsMode
 import com.netlock.app.model.Hardening
 import com.netlock.app.model.SuspendMode
 import com.netlock.app.ui.NetLockUiState
@@ -51,11 +50,8 @@ fun SettingsScreen(
     onRefreshStatus: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val hardening = uiState.policy.hardening
     val groupSnapshot = uiState.policy.groupSnapshot
     val groupName = groupSnapshot?.groupName.orEmpty()
-    val groupHardening = groupSnapshot?.policy?.hardening
-    val groupAllowLan = groupSnapshot?.policy?.allowLan == true
     val groupRestrictedPkgs = groupSnapshot?.policy?.restrictedPackages ?: emptySet()
     val groupBlockedPkgs = remember(groupSnapshot) {
         val fromSchedules = groupSnapshot?.policy?.schedules?.values?.flatMap { it.blockedPackages }?.toSet() ?: emptySet()
@@ -64,17 +60,8 @@ fun SettingsScreen(
     }
     val savedDns = uiState.policy.dns
     val effectiveDns = uiState.evaluation?.effectiveDns ?: savedDns
-    val savedSync = uiState.policy.syncConfig
     val effectiveDelay = uiState.evaluation?.effectiveDelayMinutes ?: uiState.policy.effectiveDelayMinutes()
 
-    var dnsCustomExpanded by remember(savedDns.mode) { mutableStateOf(savedDns.mode == DnsMode.LOCKED_HOST) }
-    var dnsHost by remember(savedDns) { mutableStateOf(savedDns.hostname) }
-    var syncEnabled by remember(savedSync.enabled) { mutableStateOf(savedSync.enabled) }
-    var syncUrl by remember(savedSync.serverUrl) { mutableStateOf(savedSync.serverUrl) }
-    var syncDeviceName by remember(savedSync.deviceName) { mutableStateOf(savedSync.deviceName) }
-    var editingSync by remember(savedSync.enabled, savedSync.serverUrl) {
-        mutableStateOf(!(savedSync.enabled && savedSync.serverUrl.isNotBlank()))
-    }
     var showEssentialDialog by remember { mutableStateOf(false) }
     var showSuspendDialog by remember { mutableStateOf(false) }
     var showReleaseDialog by remember { mutableStateOf(false) }
@@ -85,14 +72,6 @@ fun SettingsScreen(
         onRefreshStatus()
     }
 
-    val isSyncPaused = savedSync.lastSyncStatus.startsWith("Paused", ignoreCase = true)
-    val syncLeftStatus = when {
-        groupSnapshot != null -> "${groupSnapshot.groupName} · ${groupSnapshot.groupRevision}"
-        !savedSync.enabled -> "Disabled"
-        savedSync.lastSyncStatus.startsWith("Error", ignoreCase = true) -> savedSync.lastSyncStatus
-        else -> ""
-    }
-
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -101,26 +80,9 @@ fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         SettingsSyncCard(
-            savedSync = savedSync,
-            syncEnabled = syncEnabled,
-            syncUrl = syncUrl,
-            syncDeviceName = syncDeviceName,
-            editingSync = editingSync,
-            syncLeftStatus = syncLeftStatus,
-            isSyncPaused = isSyncPaused,
-            onSyncEnabledChange = {
-                syncEnabled = it
-                if (!it && savedSync.enabled) {
-                    onUpdateSyncConfig(false, syncUrl, syncDeviceName)
-                }
-            },
-            onSyncUrlChange = { syncUrl = it },
-            onSyncDeviceNameChange = { syncDeviceName = it },
-            onEditingSyncChange = { editingSync = it },
-            onSave = {
-                onUpdateSyncConfig(syncEnabled, syncUrl, syncDeviceName)
-                if (syncEnabled && syncUrl.isNotBlank()) editingSync = false
-            },
+            savedSync = uiState.policy.syncConfig,
+            groupSnapshot = groupSnapshot,
+            onUpdateSyncConfig = onUpdateSyncConfig,
             onTestSyncConnection = onTestSyncConnection,
             onSyncNow = onSyncNow
         )
@@ -135,22 +97,26 @@ fun SettingsScreen(
             onEditSuspend = { showSuspendDialog = true }
         )
 
-        SettingsLocksSection(
-            uiState = uiState,
-            hardening = hardening,
+        SettingsLocksCard(
+            allowLan = uiState.policy.allowLan,
+            hardening = uiState.policy.hardening,
             groupName = groupName,
             groupSynced = groupSnapshot != null,
-            groupHardening = groupHardening,
-            groupAllowLan = groupAllowLan,
+            groupHardening = groupSnapshot?.policy?.hardening,
+            groupAllowLan = groupSnapshot?.policy?.allowLan == true,
+            onUpdateHardening = onUpdateHardening,
+            onUpdateAllowLan = onUpdateAllowLan
+        )
+
+        SettingsDnsCard(
             savedDns = savedDns,
             effectiveDns = effectiveDns,
-            dnsCustomExpanded = dnsCustomExpanded,
-            dnsHost = dnsHost,
-            onDnsCustomExpandedChange = { dnsCustomExpanded = it },
-            onDnsHostChange = { dnsHost = it },
-            onUpdateHardening = onUpdateHardening,
-            onUpdateAllowLan = onUpdateAllowLan,
-            onUpdatePrivateDns = onUpdatePrivateDns,
+            groupName = groupName,
+            onUpdatePrivateDns = onUpdatePrivateDns
+        )
+
+        SettingsPermissionsCard(
+            diagnostics = uiState.diagnostics,
             onRequestNotificationPermission = { notificationLauncher.launch(it) },
             onShowReleaseDialog = { showReleaseDialog = true }
         )

@@ -17,30 +17,41 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.netlock.app.model.GroupSnapshot
 import com.netlock.app.model.SyncConfig
 import com.netlock.app.ui.components.MinimalCard
 
 @Composable
 internal fun SettingsSyncCard(
     savedSync: SyncConfig,
-    syncEnabled: Boolean,
-    syncUrl: String,
-    syncDeviceName: String,
-    editingSync: Boolean,
-    syncLeftStatus: String,
-    isSyncPaused: Boolean,
-    onSyncEnabledChange: (Boolean) -> Unit,
-    onSyncUrlChange: (String) -> Unit,
-    onSyncDeviceNameChange: (String) -> Unit,
-    onEditingSyncChange: (Boolean) -> Unit,
-    onSave: () -> Unit,
+    groupSnapshot: GroupSnapshot?,
+    onUpdateSyncConfig: (Boolean, String, String) -> Unit,
     onTestSyncConnection: (String) -> Unit,
     onSyncNow: () -> Unit
 ) {
+    var syncEnabled by remember(savedSync.enabled) { mutableStateOf(savedSync.enabled) }
+    var syncUrl by remember(savedSync.serverUrl) { mutableStateOf(savedSync.serverUrl) }
+    var syncDeviceName by remember(savedSync.deviceName) { mutableStateOf(savedSync.deviceName) }
+    var editingSync by remember(savedSync.enabled, savedSync.serverUrl) {
+        mutableStateOf(!(savedSync.enabled && savedSync.serverUrl.isNotBlank()))
+    }
+
+    val isSyncPaused = savedSync.lastSyncStatus.startsWith("Paused", ignoreCase = true)
+    val syncLeftStatus = when {
+        groupSnapshot != null -> "${groupSnapshot.groupName} · ${groupSnapshot.groupRevision}"
+        !savedSync.enabled -> "Disabled"
+        savedSync.lastSyncStatus.startsWith("Error", ignoreCase = true) -> savedSync.lastSyncStatus
+        else -> ""
+    }
+
     MinimalCard(verticalSpacing = 10.dp) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -65,7 +76,12 @@ internal fun SettingsSyncCard(
             }
             Switch(
                 checked = syncEnabled,
-                onCheckedChange = onSyncEnabledChange
+                onCheckedChange = {
+                    syncEnabled = it
+                    if (!it && savedSync.enabled) {
+                        onUpdateSyncConfig(false, syncUrl, syncDeviceName)
+                    }
+                }
             )
         }
 
@@ -106,7 +122,7 @@ internal fun SettingsSyncCard(
                     Text("Sync", style = MaterialTheme.typography.labelMedium)
                 }
                 OutlinedButton(
-                    onClick = { onEditingSyncChange(true) },
+                    onClick = { editingSync = true },
                     shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier
@@ -119,7 +135,7 @@ internal fun SettingsSyncCard(
         } else {
             OutlinedTextField(
                 value = syncUrl,
-                onValueChange = onSyncUrlChange,
+                onValueChange = { syncUrl = it },
                 label = { Text("Server") },
                 singleLine = true,
                 shape = RoundedCornerShape(12.dp),
@@ -128,7 +144,7 @@ internal fun SettingsSyncCard(
 
             OutlinedTextField(
                 value = syncDeviceName,
-                onValueChange = onSyncDeviceNameChange,
+                onValueChange = { syncDeviceName = it },
                 label = { Text("Name") },
                 singleLine = true,
                 shape = RoundedCornerShape(12.dp),
@@ -140,7 +156,10 @@ internal fun SettingsSyncCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Button(
-                    onClick = onSave,
+                    onClick = {
+                        onUpdateSyncConfig(syncEnabled, syncUrl, syncDeviceName)
+                        if (syncEnabled && syncUrl.isNotBlank()) editingSync = false
+                    },
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .weight(1f)
